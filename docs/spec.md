@@ -1,0 +1,183 @@
+# late-sync: spec
+
+Status: Draft for PR #1 · Date: 2026-11-29 · Owner: Dan
+
+## 1. Problem
+
+A sensor clipped to an inhaler records each puff. It has no network of its own: it holds what it recorded until a phone comes near over Bluetooth, and the phone passes it on. So the data arrives hours, days or weeks after the puff, in batches, sometimes out of order, and sometimes twice because an acknowledgement was lost. Some sensors stop syncing altogether.
+
+Anyone reading the result wants two things: how many scheduled **controller** doses were taken, and how often the **rescue** inhaler was needed. Both go wrong quietly if the pipeline treats "nothing received" as "nothing happened".
+
+late-sync is the pipeline from the device's end to that answer. Every day it reports carries a status saying how much is known, and the answer changes honestly when late data lands.
+
+### Why this is worth building (portfolio framing)
+It shows Kafka consumers that are safe under redelivery, event time against arrival time, a data pipeline with an archive and replay, correctness proved against a known truth, and FHIR output. It tells the connected-inhaler story using public patterns only.
+
+## 2. Non-goals (v1)
+
+- **Devices, Bluetooth and phone apps.** The simulator stands in for all three and produces to Kafka directly. A real product would have an HTTP gateway in between.
+- **A user interface.** Respiratory view is the app.
+- **Clinical judgment.** No alerts, risk scores or advice.
+- **Nebulizers, spacers, technique, priming puffs.**
+- **A stream-processing framework** (ADR 0003).
+- **Scale.** A few dozen patients. Load tests, rebalance drills and broker kills are later work, if at all.
+- **A hosted deployment** (ADR 0009).
+
+## 3. Appetite
+
+- **Time:** two to four days of part-day sessions, most of the doubt being in slices 3 and 4.
+- **Money:** nothing.
+- **If time runs short, cut in this order:** the dashboard (metrics stay), the DuckDB arrival report, FHIR loading into HAPI (files stay), clock drift (time zones stay). Never cut: the faults, idempotent ingest, day statuses, the checker and replay.
+
+## 4. Architecture
+
+```
+                        sensor.records                    ┌─ adherence worker ─┐
+ simulator ──produce──▶  (Kafka, keyed   ──▶ ingester ──▶ │      Postgres      │ ──▶ FHIR export ──▶ HAPI
+     │                    by sensor)            │         └────────────────────┘
+     │                        │                 └──▶ sensor.rejected
+     │                        └──▶ archiver ──▶ Parquet ──▶ DuckDB
+     └──▶ truth file ──────────────▶ checker ◀── Postgres
+```
+
+| Part | Does |
+|---|---|
+| `simulate` | From a seed and the cohort: true puffs, sensor memory, sync times, faults. Produces records and writes the truth file. |
+| ingester | Validates, stores each record once, marks affected patient-days dirty, then commits its offset. Bad records go to `sensor.rejected`. |
+| adherence worker | Recomputes each dirty patient-day from the stored records and sets its status. |
+| archiver | Its own consumer group. Writes every record, duplicates included, to Parquet. |
+| FHIR export | Turns adherence days into FHIR R4 resources. |
+| checker | Compares stored results with the truth file and reports each invariant. |
+
+## 5. Data
+
+### 5.1 From synthetic-cohort
+
+The cohort (v0.1.0) holds prescriptions, not use. Of the 20 patients in its respiratory run (the cohort has 9 with asthma and 11 with COPD), only four have both a controller and a rescue inhaler that a sensor could attach to; most rescue prescriptions are nebulizer solution. Many controller prescriptions also say "take as needed" and one has no dosage at all, so neither role nor schedule can be read from `dosageInstruction`.
+
+So **synthetic-cohort v0.2.0 is needed first**: a new file, proposed as `inhalers.json`, giving each respiratory patient a controller and a rescue inhaler (RxNorm code, form, puffs per dose, doses per day), each marked as from Synthea or assigned. Bundles and `members.json` stay byte-identical. The exact shape is that repo's decision, in its own ADR. See ADR 0007.
+
+Proposed interface: `synthetic_cohort.inhalers()`.
+
+### 5.2 Records on `sensor.records`
+
+One topic, keyed by sensor id, so one sensor's records share a partition. Kafka's order is arrival order, not puff order.
+
+| Record | Fields |
+|---|---|
+| `actuation` | `sensor_id`, `seq`, `sensor_time` |
+| `sync` | `sensor_id`, `sync_id`, `last_seq`, `sensor_time_at_sync`, `phone_time` |
+
+- `seq` is a counter the sensor increments for every puff, so `(sensor_id, seq)` identifies a puff forever and gaps are visible.
+- A `sync` says: at `phone_time`, the sensor had recorded exactly the puffs up to `last_seq`.
+- Which patient and inhaler a sensor belongs to is enrolment data, loaded into Postgres, not carried on each record.
+- Every record has a schema version. JSON, validated at the edge.
+
+### 5.3 Completeness (ADR 0004)
+
+A sensor is **complete through time T** when there is a sync at T and every `seq` up to its `last_seq` is stored. A patient-day, per role, is then:
+
+| Status | Meaning |
+|---|---|
+| `confirmed` | every sensor in that role is complete through the end of the day. Zero means zero. |
+| `provisional` | some data for the day is here, or a sync covers part of it; the count can still rise |
+| `unknown` | nothing says anything about the day yet |
+
+Day boundaries are local to the patient (all America/New_York for this cohort). A `confirmed` day shouldn't change. If it does (a sensor clock reset, say), the change is kept in history and counted in a metric, and it's treated as a bug until explained.
+
+### 5.4 Time
+
+The sensor's clock drifts. Each sync gives the sensor's time and the phone's time together, which gives an offset to correct by. Raw sensor time is stored and never overwritten; corrected time is derived. Because correction is approximate, completeness is judged with a margin, and the checker allows a puff within that margin of midnight to fall on either day. How big the margin is and how offsets are interpolated is open (§12).
+
+### 5.5 Adherence
+
+- **Controller:** doses taken against doses scheduled for the day. Extra puffs are recorded but not credited, so a day never exceeds all of its doses.
+- **Rescue:** number of puffs, and whether it was used at all.
+- Over a range of days, the figure is computed from `confirmed` days only and says how many days that was.
+
+### 5.6 History
+
+Each change to a day's counts or status is appended to a history table. That answers "what did we know on a given date?" and "how long after a day did we know it?"
+
+## 6. Output for Respiratory view (ADR 0008)
+
+FHIR R4 `Observation` resources per patient, day and role, with a `Device` per sensor:
+
+| Day status | Observation |
+|---|---|
+| `provisional` | `status: preliminary` |
+| `confirmed` | `status: final` |
+| changed after `final` | `status: amended` |
+| `unknown` | none (open, §12) |
+
+Ids are derived from patient, day and role, so re-exporting updates rather than duplicates. Codes for puff counts are a local code system unless a suitable standard code is verified. The assigned inhaler regimen is exported too, labelled as assigned, because the bundles don't hold it.
+
+Respiratory view can't get this from the SMART Health IT launcher's hosted patients, which are a different population. It would launch against a server holding the cohort plus these resources. How a SMART launch is put in front of HAPI is Respiratory view's problem, and should be checked when it is planned.
+
+## 7. Invariants and failure modes
+
+1. **Counted once:** each puff the pipeline received is stored exactly once, however often it was sent.
+2. **Nothing invented:** every stored puff exists in the truth file.
+3. **Never confidently wrong:** a `confirmed` day has exactly the true counts (subject to the midnight margin, §5.4).
+4. **Silence isn't zero:** a day without proof of completeness is never reported as zero.
+5. **Rebuildable:** replaying the records gives the same adherence tables.
+6. **The pipeline never reads the truth file.**
+
+| Failure | What happens |
+|---|---|
+| A batch is re-sent after a lost acknowledgement | Unique key on `(sensor_id, seq)`; nothing changes. |
+| Records arrive out of order or weeks late | Their days are marked dirty and recomputed. |
+| The sync arrives before some of its puffs | The sensor isn't complete until the gap fills. |
+| A sensor is lost and never syncs again | Its days stay `unknown` or `provisional` for good. |
+| The ingester dies mid-batch | Uncommitted offsets are redelivered; the unique key absorbs the repeats. |
+| A malformed or unknown-sensor record | Dead-lettered with a reason; the consumer carries on. |
+| Two different puffs claim one `(sensor_id, seq)` | Rejected and counted. Not silently overwritten. |
+| Sensor clock reset or far wrong | Open (§12). |
+| Postgres is down | The ingester stops committing and retries; Kafka holds the backlog. |
+
+## 8. Simulator
+
+Seeded and reproducible: the same seed, cohort version and settings give the same records and truth. It models, per patient: how well they keep to the controller schedule, rescue use with a few bad spells, how often the phone is near, long gaps, sensors that stop, clock drift, lost acknowledgements. Each parameter is written down as invented or sourced from public material. Delivery is replayed on a compressed clock, so months of data run in minutes.
+
+## 9. Stack
+
+Python 3.12, uv, ruff, mypy (strict), pytest and Hypothesis. `confluent-kafka`, `psycopg`, pydantic, PyArrow, DuckDB, `prometheus-client`. Apache Kafka (KRaft), Postgres, HAPI FHIR, Prometheus and Grafana in Docker Compose. Library and image choices are from memory: verify current versions in slice 1.
+
+## 10. Testing and CI
+
+- **Unit:** completeness, day assignment, adherence rules, record validation.
+- **Property:** any permutation and duplication of a sensor's records gives the same tables.
+- **Integration:** real Kafka and Postgres containers, including killing the ingester mid-batch.
+- **End to end:** a seeded run with all faults on, then the checker; then a replay and a comparison.
+- **CI on every PR:** all of the above plus gitleaks.
+
+## 11. Slice plan
+
+0. **In synthetic-cohort:** inhalers and schedules, tagged v0.2.0 (§5.1).
+1. **Walking skeleton:** Compose (Kafka, Postgres), the uv project, CI. The simulator sends clean puffs for the cohort; the ingester stores them.
+2. **Delivery faults:** sensor counters and syncs, duplicates, reordering, lateness, lost sensors; idempotent ingest; dead letters; truth file; checker for invariants 1, 2 and 6.
+3. **Completeness and adherence:** day statuses, dirty-day recompute, history, property tests; checker for 3 and 4.
+4. **Clocks and days:** drift, correction, daylight saving.
+5. **Archive and replay:** Parquet, rebuild and compare (invariant 5), a DuckDB report of when data arrived: delay from puff to arrival, and from day's end to `confirmed`.
+6. **FHIR output:** export, load into HAPI beside the cohort.
+7. **Observability and README:** metrics, dashboard, one-command demo, the story of one patient-day changing as syncs arrive.
+
+## 12. Open questions
+
+| # | Question | Leaning | By |
+|---|---|---|---|
+| 1 | How are partial days and `unknown` days exported to FHIR? An absent Observation, or one with `dataAbsentReason`? | An explicit one: absence is the thing this project warns about | slice 6 |
+| 2 | Clock correction: margin size, interpolation between syncs, and what a clock reset does | Linear between syncs; a reset makes the days unconfirmable | slice 4 |
+| 3 | Can a patient have two sensors for one role over time (replacement)? | Yes, with enrolment date ranges | slice 3 |
+| 4 | Which period does the simulator cover? The cohort's reference date is 2026-11-01, which is also a daylight saving change | A few months ending there | slice 1 |
+| 5 | Does HAPI keep the cohort's patient ids when loading Synthea's transaction bundles? | Check how FHIR over MCP loads them | slice 6 |
+| 6 | Is an HTTP gateway between phone and Kafka worth adding? | Not in v1 | after v1 |
+| 7 | Does a puff-count Observation have a suitable standard code? | Local code system until verified | slice 6 |
+
+## 13. Acceptance criteria (v1)
+
+1. One command on a fresh clone with Docker runs a seeded simulation through the whole pipeline and prints the checker's report with every invariant holding.
+2. The same run replayed gives identical adherence tables.
+3. The loaded HAPI server returns a patient's adherence Observations, with statuses.
+4. The README shows one day that went from `unknown` to `provisional` to `confirmed`, and how long data took to arrive across the run.
+5. CI is green and a dashboard shows the run.

@@ -1,0 +1,20 @@
+.DS_Store
+.env
+.env.*
+!.env.example
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.hypothesis/
+.coverage
+htmlcov/
+dist/
+build/
+*.log
+# Simulator output, truth files and the Parquet archive; summaries worth keeping go in docs/.
+runs/
+*.parquet
+*.duckdb
