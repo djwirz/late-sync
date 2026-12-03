@@ -1,4 +1,6 @@
 import importlib.resources
+from collections import Counter
+from datetime import datetime
 
 import psycopg
 
@@ -31,3 +33,19 @@ def count_actuations(conn: psycopg.Connection) -> int:
     if row is None:
         raise RuntimeError("count returned no row")
     return int(row[0])
+
+
+def reset(conn: psycopg.Connection) -> None:
+    """Empty everything the pipeline wrote; keeps the sensors."""
+    conn.execute("TRUNCATE actuations, syncs, rejections")
+    conn.commit()
+
+
+def stored_actuations(conn: psycopg.Connection) -> list[tuple[str, int, datetime]]:
+    rows = conn.execute("SELECT sensor_id, seq, sensor_time FROM actuations").fetchall()
+    return [(r[0], r[1], r[2]) for r in rows]
+
+
+def rejection_counts(conn: psycopg.Connection) -> Counter[str]:
+    rows = conn.execute("SELECT reason, count(*) FROM rejections GROUP BY reason").fetchall()
+    return Counter({r[0]: int(r[1]) for r in rows})

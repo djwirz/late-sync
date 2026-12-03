@@ -71,7 +71,8 @@ One topic, keyed by sensor id, so one sensor's records share a partition. Kafka'
 - `seq` is a counter the sensor increments for every puff, so `(sensor_id, seq)` identifies a puff forever and gaps are visible.
 - A `sync` says: at `phone_time`, the sensor had recorded exactly the puffs up to `last_seq`.
 - Which patient and inhaler a sensor belongs to is enrolment data, loaded into Postgres, not carried on each record.
-- Every record has a schema version. JSON, validated at the edge.
+- Every record has a `type` (`actuation` or `sync`) and a schema version. JSON, validated at the edge.
+- A record that can't be accepted goes to `sensor.rejected` with a reason and where it was in Kafka, and is counted once in the `rejections` table. Reasons: `malformed`, `unknown_sensor`, `conflicting_seq` (a different puff claims a stored `(sensor_id, seq)`) and `conflicting_sync`. The dead-letter send is at least once.
 
 ### 5.3 Completeness (ADR 0004)
 
@@ -138,6 +139,8 @@ Respiratory view can't get this from the SMART Health IT launcher's hosted patie
 ## 8. Simulator
 
 Seeded and reproducible: the same seed, cohort version and settings give the same records and truth. It models, per patient: how well they keep to the controller schedule, rescue use with a few bad spells, how often the phone is near, long gaps, sensors that stop, clock drift, lost acknowledgements. Each parameter is written down as invented or sourced from public material. Delivery is replayed on a compressed clock, so months of data run in minutes.
+
+Since slice 2 it models phone syncs (a patient's phone is near with some chance each day, with occasional long gaps), sensors that stop syncing for good, batches that arrive shuffled with the sync anywhere in them, puffs a sync covers that arrive only in a later batch, batches sent twice, and a few bad records (malformed, unknown sensor, conflicting puff). Every rate is invented and sits in `Settings` in `simulate.py`. Clock drift is slice 4. It writes a truth file, `runs/seed-N/truth.jsonl` (each true puff, how often it was sent) and `run.json` (seed, cohort version, settings, how many bad records were injected). Only the checker reads it (invariant 6): the checker scans the package to show no pipeline module imports or names it, which is evidence from structure, not a proof.
 
 ## 9. Stack
 

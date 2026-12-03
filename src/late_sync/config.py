@@ -15,6 +15,10 @@ TIMEZONE = "America/New_York"
 NOT_MEDICAL = "Synthetic data. Not a medical device; gives no clinical advice."
 
 
+def batch_size() -> int:
+    return int(os.environ.get("LATE_SYNC_BATCH", "500"))
+
+
 def kafka_bootstrap() -> str:
     return os.environ.get("LATE_SYNC_KAFKA", "127.0.0.1:9092")
 
