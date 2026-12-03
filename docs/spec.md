@@ -141,7 +141,7 @@ Seeded and reproducible: the same seed, cohort version and settings give the sam
 
 ## 9. Stack
 
-Python 3.12, uv, ruff, mypy (strict), pytest and Hypothesis. `confluent-kafka`, `psycopg`, pydantic, PyArrow, DuckDB, `prometheus-client`. Apache Kafka (KRaft), Postgres, HAPI FHIR, Prometheus and Grafana in Docker Compose. Library and image choices are from memory: verify current versions in slice 1.
+Python 3.12, uv, ruff, mypy (strict), pytest and Hypothesis. `confluent-kafka`, `psycopg`, pydantic, PyArrow, DuckDB, `prometheus-client`. Apache Kafka (KRaft), Postgres, HAPI FHIR, Prometheus and Grafana in Docker Compose. Versions checked on 2026-12-03 against PyPI and Docker Hub (slice 1): confluent-kafka 2.16.2, psycopg 3.3.9, pydantic 2.14.4, pytest 9.2.0, ruff 0.17.6, mypy 2.4.1, uv 0.13.9, `apache/kafka:4.4.0`, `postgres:18.7`. Hypothesis, PyArrow, DuckDB, `prometheus-client`, HAPI, Prometheus and Grafana are checked in the slice that first uses them. Python is `==3.12.*` because synthetic-cohort requires it.
 
 ## 10. Testing and CI
 
@@ -169,7 +169,7 @@ Python 3.12, uv, ruff, mypy (strict), pytest and Hypothesis. `confluent-kafka`, 
 | 1 | How are partial days and `unknown` days exported to FHIR? An absent Observation, or one with `dataAbsentReason`? | An explicit one: absence is the thing this project warns about | slice 6 |
 | 2 | Clock correction: margin size, interpolation between syncs, and what a clock reset does | Linear between syncs; a reset makes the days unconfirmable | slice 4 |
 | 3 | Can a patient have two sensors for one role over time (replacement)? | Yes, with enrolment date ranges | slice 3 |
-| 4 | Which period does the simulator cover? The cohort's reference date is 2026-11-01, which is also a daylight saving change | A few months ending there | slice 1 |
+| 4 | ~~Which period does the simulator cover?~~ **Settled in slice 1:** 13 weeks of local days, 2026-08-03 to 2026-11-01 inclusive (91 days), ending on the cohort's reference date, which is also a daylight saving change. A default setting in `config.py`, not a rule | | slice 1 |
 | 5 | Does HAPI keep the cohort's patient ids when loading Synthea's transaction bundles? | Check how FHIR over MCP loads them | slice 6 |
 | 6 | Is an HTTP gateway between phone and Kafka worth adding? | Not in v1 | after v1 |
 | 7 | Does a puff-count Observation have a suitable standard code? | Local code system until verified | slice 6 |

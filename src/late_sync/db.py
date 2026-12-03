@@ -1,0 +1,33 @@
+import importlib.resources
+
+import psycopg
+
+from late_sync.config import db_dsn
+from late_sync.enrol import Sensor
+
+
+def connect() -> psycopg.Connection:
+    return psycopg.connect(db_dsn())
+
+
+def apply_schema(conn: psycopg.Connection) -> None:
+    sql = importlib.resources.files("late_sync").joinpath("schema.sql").read_text()
+    conn.execute(sql)
+    conn.commit()
+
+
+def load_sensors(conn: psycopg.Connection, sensors: list[Sensor]) -> None:
+    with conn.cursor() as cur:
+        cur.executemany(
+            "INSERT INTO sensors (sensor_id, patient_id, role, rxnorm) VALUES (%s, %s, %s, %s)"
+            " ON CONFLICT (sensor_id) DO NOTHING",
+            [(s.sensor_id, s.patient_id, s.role, s.rxnorm) for s in sensors],
+        )
+    conn.commit()
+
+
+def count_actuations(conn: psycopg.Connection) -> int:
+    row = conn.execute("SELECT count(*) FROM actuations").fetchone()
+    if row is None:
+        raise RuntimeError("count returned no row")
+    return int(row[0])
