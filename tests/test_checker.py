@@ -1,8 +1,8 @@
 from collections import Counter
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
-from late_sync.checker import check, failed, pipeline_reads_truth
+from late_sync.checker import StoredDay, check, failed, pipeline_reads_truth
 from late_sync.truth import TruthPuff
 
 T0 = datetime(2026, 11, 1, 12, tzinfo=UTC)
@@ -75,3 +75,71 @@ def test_invariant_6_scan_catches_a_pipeline_module_that_reads_truth(tmp_path: P
     assert len(offenders) == 2
     assert any(o.startswith("ingest.py") for o in offenders)
     assert any(o.startswith("db.py") for o in offenders)
+
+
+# ---- invariants 3 and 4 ---------------------------------------------------------------------
+
+DAY = date(2026, 11, 1)
+SENSORS = {"a": ("p1", "rescue")}
+DAY_PUFFS = [
+    TruthPuff("a", 1, datetime(2026, 11, 1, 15, tzinfo=UTC), 1),
+    TruthPuff("a", 2, datetime(2026, 11, 1, 16, tzinfo=UTC), 0),  # true, but never arrived
+]
+
+
+def _days(*days: StoredDay, replaced: int = 0) -> dict[str, bool | None]:
+    results = check(
+        DAY_PUFFS,
+        {"injected": {}},
+        [("a", 1, DAY_PUFFS[0].time)],
+        Counter(),
+        [],
+        days=list(days),
+        sensors=SENSORS,
+        replaced_confirmed=replaced,
+    )
+    return {r.invariant: r.ok for r in results}
+
+
+def test_a_correct_confirmed_day_holds() -> None:
+    r = _days(StoredDay("p1", "rescue", DAY, "confirmed", 2, None))
+    assert r["3"] is True
+    assert r["4"] is True
+
+
+def test_confirming_a_day_with_unsent_puffs_breaks_invariant_3() -> None:
+    # the second puff never arrived, so a confirmed count of 1 is confidently wrong
+    assert _days(StoredDay("p1", "rescue", DAY, "confirmed", 1, None))["3"] is False
+
+
+def test_a_confirmed_zero_on_a_day_with_puffs_breaks_invariant_3() -> None:
+    assert _days(StoredDay("p1", "rescue", DAY, "confirmed", 0, None))["3"] is False
+
+
+def test_over_reporting_an_unconfirmed_day_breaks_invariant_3() -> None:
+    assert _days(StoredDay("p1", "rescue", DAY, "provisional", 3, None))["3"] is False
+
+
+def test_a_confirmed_day_that_changed_later_breaks_invariant_3() -> None:
+    day = StoredDay("p1", "rescue", DAY, "confirmed", 2, None)
+    assert _days(day, replaced=1)["3"] is False
+
+
+def test_a_zero_on_an_unproven_day_breaks_invariant_4() -> None:
+    assert _days(StoredDay("p1", "rescue", DAY, "provisional", 0, None))["4"] is False
+    assert _days(StoredDay("p1", "rescue", DAY, "unknown", 0, None))["4"] is False
+
+
+def test_doses_without_a_puff_count_break_invariant_4() -> None:
+    assert _days(StoredDay("p1", "controller", DAY, "provisional", None, 0))["4"] is False
+
+
+def test_a_provisional_lower_bound_is_fine() -> None:
+    r = _days(StoredDay("p1", "rescue", DAY, "provisional", 1, None))
+    assert r["3"] is True
+    assert r["4"] is True
+
+
+def test_day_checks_are_not_run_without_adherence_data() -> None:
+    results = check(PUFFS, META, GOOD, Counter(malformed=1), [])
+    assert {r.invariant: r.ok for r in results}["3, 4"] is None

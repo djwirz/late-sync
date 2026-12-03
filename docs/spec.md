@@ -81,10 +81,10 @@ A sensor is **complete through time T** when there is a sync at T and every `seq
 | Status | Meaning |
 |---|---|
 | `confirmed` | every sensor in that role is complete through the end of the day. Zero means zero. |
-| `provisional` | some data for the day is here, or a sync covers part of it; the count can still rise |
-| `unknown` | nothing says anything about the day yet |
+| `provisional` | some data for the day is here (a puff is stored in it, or a sync's time falls inside it) but completeness is not proven; the count can still rise |
+| `unknown` | nothing says anything about the day yet. Not stored as a row: a missing row means unknown |
 
-Day boundaries are local to the patient (all America/New_York for this cohort). A `confirmed` day shouldn't change. If it does (a sensor clock reset, say), the change is kept in history and counted in a metric, and it's treated as a bug until explained.
+Completeness is judged per sensor on the sensor's own time axis, and a sensor counts as enrolled from the start of the simulated period. A role is complete through the earliest of its sensors. A number is only reported as zero on a `confirmed` day: on an `unknown` day, or a `provisional` day with no puffs seen, it is empty, and a provisional count above zero means "at least". Day boundaries are local to the patient (all America/New_York for this cohort), so 2026-11-01 is 25 hours long. A `confirmed` day shouldn't change. If it does (a sensor clock reset, say), the change is kept in history and counted in a metric, and it's treated as a bug until explained.
 
 ### 5.4 Time
 
@@ -94,7 +94,7 @@ The sensor's clock drifts. Each sync gives the sensor's time and the phone's tim
 
 - **Controller:** doses taken against doses scheduled for the day. Extra puffs are recorded but not credited, so a day never exceeds all of its doses.
 - **Rescue:** number of puffs, and whether it was used at all.
-- Over a range of days, the figure is computed from `confirmed` days only and says how many days that was.
+- Over a range of days, the figure is computed from `confirmed` days only and says how many days that was and how many were left out (`late-sync adherence`).
 
 ### 5.6 History
 
@@ -144,7 +144,7 @@ Since slice 2 it models phone syncs (a patient's phone is near with some chance 
 
 ## 9. Stack
 
-Python 3.12, uv, ruff, mypy (strict), pytest and Hypothesis. `confluent-kafka`, `psycopg`, pydantic, PyArrow, DuckDB, `prometheus-client`. Apache Kafka (KRaft), Postgres, HAPI FHIR, Prometheus and Grafana in Docker Compose. Versions checked on 2026-12-03 against PyPI and Docker Hub (slice 1): confluent-kafka 2.16.2, psycopg 3.3.9, pydantic 2.14.4, pytest 9.2.0, ruff 0.17.6, mypy 2.4.1, uv 0.13.9, `apache/kafka:4.4.0`, `postgres:18.7`. Hypothesis, PyArrow, DuckDB, `prometheus-client`, HAPI, Prometheus and Grafana are checked in the slice that first uses them. Python is `==3.12.*` because synthetic-cohort requires it.
+Python 3.12, uv, ruff, mypy (strict), pytest and Hypothesis. `confluent-kafka`, `psycopg`, pydantic, PyArrow, DuckDB, `prometheus-client`. Apache Kafka (KRaft), Postgres, HAPI FHIR, Prometheus and Grafana in Docker Compose. Versions checked on 2026-12-03 against PyPI and Docker Hub (slice 1): confluent-kafka 2.16.2, psycopg 3.3.9, pydantic 2.14.4, pytest 9.2.0, Hypothesis 6.170.27 (checked again when slice 3 first used it), ruff 0.17.6, mypy 2.4.1, uv 0.13.9, `apache/kafka:4.4.0`, `postgres:18.7`. PyArrow, DuckDB, `prometheus-client`, HAPI, Prometheus and Grafana are checked in the slice that first uses them. Python is `==3.12.*` because synthetic-cohort requires it.
 
 ## 10. Testing and CI
 
@@ -171,7 +171,7 @@ Python 3.12, uv, ruff, mypy (strict), pytest and Hypothesis. `confluent-kafka`, 
 |---|---|---|---|
 | 1 | How are partial days and `unknown` days exported to FHIR? An absent Observation, or one with `dataAbsentReason`? | An explicit one: absence is the thing this project warns about | slice 6 |
 | 2 | Clock correction: margin size, interpolation between syncs, and what a clock reset does | Linear between syncs; a reset makes the days unconfirmable | slice 4 |
-| 3 | Can a patient have two sensors for one role over time (replacement)? | Yes, with enrolment date ranges | slice 3 |
+| 3 | Can a patient have two sensors for one role over time (replacement)? | **Settled in slice 3 for v1:** no, one sensor per patient and role. The completeness code takes a list of sensors per role, so replacement with enrolment date ranges can be added without changing it | later |
 | 4 | ~~Which period does the simulator cover?~~ **Settled in slice 1:** 13 weeks of local days, 2026-08-03 to 2026-11-01 inclusive (91 days), ending on the cohort's reference date, which is also a daylight saving change. A default setting in `config.py`, not a rule | | slice 1 |
 | 5 | Does HAPI keep the cohort's patient ids when loading Synthea's transaction bundles? | Check how FHIR over MCP loads them | slice 6 |
 | 6 | Is an HTTP gateway between phone and Kafka worth adding? | Not in v1 | after v1 |

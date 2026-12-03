@@ -2,7 +2,7 @@
 
 A Kafka pipeline for synthetic inhaler sensor data. A sensor on an inhaler records each puff and sends it only when a phone is nearby, so data arrives hours or weeks late, out of order, or twice. late-sync turns that into controller and rescue adherence data that says how sure it is: a day with no puffs counts as zero only once a later sync proves the sensor was quiet.
 
-**Status:** slice 2 of 7. The simulator delivers puffs the way a clip-on sensor would be heard from (late, shuffled, twice, or never) plus a few bad records; the ingester stores each puff once and dead-letters the bad records; a checker compares the result with what really happened. No completeness, adherence or day statuses yet. Design: [docs/spec.md](docs/spec.md) and [docs/adr/](docs/adr/).
+**Status:** slice 3 of 7. Late, shuffled, doubled and missing records go in; each patient-day comes out as `confirmed`, `provisional` or `unknown`, and only a proven-complete day may say zero. A checker compares everything with what really happened (invariants 1 to 4 and 6). No clock drift, archive, FHIR or dashboard yet. Design: [docs/spec.md](docs/spec.md) and [docs/adr/](docs/adr/).
 
 ## Planned shape
 
@@ -29,10 +29,12 @@ uv run late-sync init
 uv run late-sync reset
 uv run late-sync simulate --seed 1
 uv run late-sync ingest --until-idle
+uv run late-sync work
 uv run late-sync check runs/seed-1
+uv run late-sync adherence <patient-id> --role controller
 ```
 
-`simulate` sends about 7,500 records for 5,186 true puffs (13 weeks to 2026-11-01, 40 sensors), writes the truth to `runs/seed-1/` and delivers the records with every fault on; `--no-faults` sends each puff once, in order. `check` compares the stored puffs with the truth and prints each invariant as holds, fails or not checked yet (3, 4 and 5 need later slices). About 6% of puffs never arrive in the run (sensors that stopped, puffs after a last sync); that is the simulator's doing and the checker knows it. Records the ingester cannot accept go to the `sensor.rejected` topic with a reason. `reset` empties the topics and tables; a Kafka restart also loses the topic, so run `init` again after one.
+`simulate` sends about 7,500 records for 5,186 true puffs (13 weeks to 2026-11-01, 40 sensors), writes the truth to `runs/seed-1/` and delivers the records with every fault on; `--no-faults` sends each puff once, in order. `work` recomputes every day the ingester marked dirty, from the stored records, and keeps a history of each change. `check` compares what was stored and what the worker said with the truth and prints each invariant as holds, fails or not checked yet (5 needs slice 5). `adherence` sums confirmed days only and says how many days that was and how many were left out; patient ids come from `synthetic_cohort.inhalers()`. About 6% of puffs never arrive in the run (sensors that stopped, puffs after a last sync); that is the simulator's doing and the checker knows it. Records the ingester cannot accept go to the `sensor.rejected` topic with a reason. `reset` empties the topics and tables; a Kafka restart also loses the topic, so run `init` again after one.
 
 Checks: `uv run ruff check && uv run ruff format --check && uv run mypy && uv run pytest`, and `uv run pytest -m integration` with the stack running.
 
