@@ -17,3 +17,24 @@ CREATE TABLE IF NOT EXISTS actuations (
     received_at    timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (sensor_id, seq)
 );
+
+-- Syncs are stored as sent; nothing reads them until slice 3 (completeness).
+CREATE TABLE IF NOT EXISTS syncs (
+    sensor_id           text        NOT NULL REFERENCES sensors (sensor_id),
+    sync_id             text        NOT NULL,
+    last_seq            bigint      NOT NULL CHECK (last_seq >= 0),
+    sensor_time_at_sync timestamptz NOT NULL,
+    phone_time          timestamptz NOT NULL,
+    schema_version      integer     NOT NULL,
+    received_at         timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (sensor_id, sync_id)
+);
+
+-- One row per dead-lettered record, keyed by where it was in Kafka, so redelivery counts once.
+CREATE TABLE IF NOT EXISTS rejections (
+    source_partition integer     NOT NULL,
+    source_offset    bigint      NOT NULL,
+    reason           text        NOT NULL,
+    received_at      timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (source_partition, source_offset)
+);
