@@ -40,6 +40,6 @@ Across seeded runs with every fault turned on, the checker finds no lost, double
 Current rung: nothing yet. Target rung: 3 (engineered). The usual "deployed" part of that target is deliberately replaced by a one-command local run (ADR 0009).
 
 ## Build stack (in order)
-1. `inhalers.json` in synthetic-cohort (v0.2.0).
+1. `inhalers.json` in synthetic-cohort (a release after v0.2.0; not started).
 2. Simulator, Kafka, ingester, Postgres.
 3. Completeness and adherence; archive and replay; FHIR output; observability.
