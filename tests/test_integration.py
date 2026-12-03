@@ -2,17 +2,21 @@
 
 import json
 import os
+import random
 import subprocess
 import sys
 import time
 from collections import Counter
+from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 from confluent_kafka import Consumer
 
-from late_sync import checker, db, enrol, ingest, kafka, simulate
+from late_sync import checker, db, enrol, ingest, kafka, simulate, work
 from late_sync.config import REJECTED_TOPIC, kafka_bootstrap
+from late_sync.records import Actuation, Sync
 from late_sync.simulate import Run, Settings
 
 pytestmark = pytest.mark.integration
@@ -37,7 +41,15 @@ def _check(run: Run, tmp_path: Path) -> list[checker.Result]:
 
     puffs, meta = truth.read(tmp_path)
     with db.connect() as conn:
-        return checker.check(puffs, meta, db.stored_actuations(conn), db.rejection_counts(conn))
+        return checker.check(
+            puffs,
+            meta,
+            db.stored_actuations(conn),
+            db.rejection_counts(conn),
+            days=[checker.StoredDay(*d) for d in db.stored_days(conn)],
+            sensors=db.sensor_roles(conn),
+            replaced_confirmed=db.replaced_confirmed_count(conn),
+        )
 
 
 def _dead_letters() -> Counter[str]:
@@ -67,10 +79,39 @@ def test_faulty_run_passes_the_checker_and_dead_letters_arrive(stack: None, tmp_
     _send(run)
     with db.connect() as conn:
         stats = ingest.run(conn, until_idle=True)
+        work.run(conn)
     results = _check(run, tmp_path)
     assert not checker.failed(results), checker.format_report(results)
+    assert {r.invariant: r.ok for r in results}["3"] is True  # really checked, not skipped
+    assert {r.invariant: r.ok for r in results}["4"] is True
     assert dict(stats.rejected) == run.injected
     assert _dead_letters() == Counter(run.injected)
+
+    # The checker has teeth: a confirmed day made wrong, or an unproven zero, is caught.
+    with db.connect() as conn:
+        key = conn.execute(
+            "SELECT patient_id, role, day FROM adherence_days WHERE status = 'confirmed' LIMIT 1"
+        ).fetchone()
+        assert key is not None
+        conn.execute(
+            "UPDATE adherence_days SET puffs = puffs + 1"
+            " WHERE (patient_id, role, day) = (%s, %s, %s)",
+            key,
+        )
+        conn.commit()
+        assert any(r.invariant == "3" and r.ok is False for r in _check(run, tmp_path))
+        conn.execute(
+            "UPDATE adherence_days SET puffs = puffs - 1"
+            " WHERE (patient_id, role, day) = (%s, %s, %s)",
+            key,
+        )
+        conn.execute(
+            "UPDATE adherence_days SET puffs = 0 WHERE (patient_id, role, day) = "
+            "(SELECT patient_id, role, day FROM adherence_days"
+            " WHERE status = 'provisional' LIMIT 1)"
+        )
+        conn.commit()
+        assert any(r.invariant == "4" and r.ok is False for r in _check(run, tmp_path))
 
 
 def test_the_same_records_sent_again_change_nothing(stack: None) -> None:
@@ -78,11 +119,14 @@ def test_the_same_records_sent_again_change_nothing(stack: None) -> None:
     _send(run)
     with db.connect() as conn:
         ingest.run(conn, until_idle=True)
+        work.run(conn)
         first = sorted(db.stored_actuations(conn))
         assert len(first) == len(run.truth)
         _send(run)  # invariant 1: the same puffs again are stored once
         ingest.run(conn, until_idle=True)
         assert sorted(db.stored_actuations(conn)) == first
+        dirty = conn.execute("SELECT count(*) FROM dirty_days").fetchone()
+        assert dirty == (0,)  # nothing new, so nothing marked dirty
 
 
 def test_killed_mid_run_the_ingester_still_ends_right(stack: None, tmp_path: Path) -> None:
@@ -106,5 +150,90 @@ def test_killed_mid_run_the_ingester_still_ends_right(stack: None, tmp_path: Pat
         proc.wait()
         assert 0 < killed_at < expected, f"killed too late to prove anything ({killed_at})"
         ingest.run(conn, until_idle=True)
+        work.run(conn)
     results = _check(run, tmp_path)
     assert not checker.failed(results), checker.format_report(results)
+
+
+def _days(conn: object) -> list[tuple[object, ...]]:
+    rows = conn.execute(  # type: ignore[attr-defined]
+        "SELECT patient_id, role, day, status, puffs, doses_taken, doses_scheduled"
+        " FROM adherence_days ORDER BY patient_id, role, day"
+    ).fetchall()
+    return [tuple(r) for r in rows]
+
+
+def test_any_order_and_repeats_give_the_same_tables(stack: None) -> None:
+    run = simulate.plan_run(1, enrol.sensors(), replace(Settings(), conflicting=0))
+    with db.connect() as conn:
+        _send(run)
+        ingest.run(conn, until_idle=True)
+        work.run(conn)
+        in_order = _days(conn)
+        assert in_order
+
+    kafka.recreate_topics()
+    with db.connect() as conn:
+        db.reset(conn)
+    rng = random.Random(5)  # noqa: S311
+    shuffled = list(run.deliveries) + rng.sample(run.deliveries, len(run.deliveries) // 3)
+    rng.shuffle(shuffled)
+    kafka.produce((d.key, d.value) for d in shuffled)
+    with db.connect() as conn:
+        ingest.run(conn, until_idle=True)
+        work.run(conn)
+        assert _days(conn) == in_order
+
+
+def test_a_late_sync_takes_a_day_from_provisional_to_confirmed_and_history_says_so(
+    stack: None,
+) -> None:
+    sensor = next(s for s in enrol.sensors() if s.role == "rescue")
+    sid = sensor.sensor_id
+    puff = datetime(2026, 10, 10, 15, tzinfo=UTC)  # 11:00 in New York
+    noon = datetime(2026, 10, 10, 16, tzinfo=UTC)
+    next_day = datetime(2026, 10, 11, 16, tzinfo=UTC)
+
+    def sync(n: int, at: datetime, last_seq: int) -> Sync:
+        return Sync(
+            sensor_id=sid, sync_id=f"{sid}-{n}", last_seq=last_seq,
+            sensor_time_at_sync=at, phone_time=at,
+        )  # fmt: skip
+
+    first: list[Actuation | Sync] = [
+        Actuation(sensor_id=sid, seq=1, sensor_time=puff),
+        sync(1, noon, 1),
+    ]
+    kafka.produce((sid, r.to_json()) for r in first)
+    with db.connect() as conn:
+        ingest.run(conn, until_idle=True)
+        work.run(conn)
+        row = conn.execute(
+            "SELECT status, puffs FROM adherence_days WHERE patient_id = %s AND role = 'rescue'"
+            " AND day = '2026-10-10'", (sensor.patient_id,),
+        ).fetchone()  # fmt: skip
+        # the sync proves the sensor through noon only, and the whole range back to the start
+        assert row == ("provisional", 1)
+
+    kafka.produce([(sid, sync(2, next_day, 1).to_json())])
+    with db.connect() as conn:
+        ingest.run(conn, until_idle=True)
+        stats = work.run(conn)
+        row = conn.execute(
+            "SELECT status, puffs FROM adherence_days WHERE patient_id = %s AND role = 'rescue'"
+            " AND day = '2026-10-10'", (sensor.patient_id,),
+        ).fetchone()  # fmt: skip
+        assert row == ("confirmed", 1)
+        hist = conn.execute(
+            "SELECT previous_status, status, replaced_confirmed FROM adherence_history"
+            " WHERE patient_id = %s AND role = 'rescue' AND day = '2026-10-10' ORDER BY id",
+            (sensor.patient_id,),
+        ).fetchall()  # fmt: skip
+        assert hist == [(None, "provisional", False), ("provisional", "confirmed", False)]
+        assert stats.replaced_confirmed == 0
+        # a confirmed zero before the first puff: the days since the period start are proven too
+        zero = conn.execute(
+            "SELECT status, puffs FROM adherence_days WHERE patient_id = %s AND role = 'rescue'"
+            " AND day = '2026-10-09'", (sensor.patient_id,),
+        ).fetchone()  # fmt: skip
+        assert zero == ("confirmed", 0)

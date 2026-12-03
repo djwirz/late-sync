@@ -15,6 +15,7 @@ from confluent_kafka import KafkaError, Message, Producer
 from pydantic import ValidationError
 
 from late_sync import kafka
+from late_sync.completeness import local_day
 from late_sync.config import REJECTED_TOPIC, batch_size
 from late_sync.records import Actuation, Sync, parse_record
 
@@ -73,8 +74,19 @@ def _store_sync(cur: psycopg.Cursor, rec: Sync) -> tuple[bool, str | None]:
     return False, None
 
 
-def _handle(cur: psycopg.Cursor, known: set[str], raw: bytes) -> tuple[str, bool, str | None]:
-    """Returns (kind, stored as new, reject reason)."""
+def _mark_dirty(cur: psycopg.Cursor, who: tuple[str, str], rec: Actuation | Sync) -> None:
+    """The record's own local day may now read differently (ADR 0003: same transaction)."""
+    at = rec.sensor_time if isinstance(rec, Actuation) else rec.sensor_time_at_sync
+    cur.execute(
+        "INSERT INTO dirty_days (patient_id, role, day) VALUES (%s, %s, %s) ON CONFLICT DO NOTHING",
+        (who[0], who[1], local_day(at)),
+    )
+
+
+def _handle(
+    cur: psycopg.Cursor, known: dict[str, tuple[str, str]], raw: bytes
+) -> tuple[str, bool, str | None]:
+    """Returns (kind, stored as new, reject reason). A new record marks its day dirty."""
     try:
         rec = parse_record(raw)
     except ValidationError:
@@ -85,6 +97,8 @@ def _handle(cur: psycopg.Cursor, known: set[str], raw: bytes) -> tuple[str, bool
         new, reason = _store_actuation(cur, rec)
     else:
         new, reason = _store_sync(cur, rec)
+    if new:
+        _mark_dirty(cur, known[rec.sensor_id], rec)
     return rec.type, new, reason
 
 
@@ -102,7 +116,10 @@ def _dead_letter(p: Producer, m: Message, reason: str) -> None:
 
 
 def run(conn: psycopg.Connection, until_idle: bool = False) -> Stats:
-    known = {r[0] for r in conn.execute("SELECT sensor_id FROM sensors").fetchall()}
+    known = {
+        r[0]: (r[1], r[2])
+        for r in conn.execute("SELECT sensor_id, patient_id, role FROM sensors").fetchall()
+    }
     consumer = kafka.consumer()
     dead = kafka.producer()
     stats = Stats()

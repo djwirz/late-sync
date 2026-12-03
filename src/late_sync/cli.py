@@ -1,9 +1,10 @@
 import argparse
 import sys
+from datetime import date
 from pathlib import Path
 
-from late_sync import checker, db, enrol, ingest, kafka, simulate, truth
-from late_sync.config import NOT_MEDICAL
+from late_sync import adherence, checker, db, enrol, ingest, kafka, simulate, truth, work
+from late_sync.config import NOT_MEDICAL, PERIOD_END, PERIOD_START
 from late_sync.simulate import Settings
 
 
@@ -18,6 +19,12 @@ def main(argv: list[str] | None = None) -> int:
     sim.add_argument("--out", type=Path, help="where to write the truth file (default runs/seed-N)")
     ing = sub.add_parser("ingest", help="store records from Kafka in Postgres")
     ing.add_argument("--until-idle", action="store_true", help="stop when nothing new arrives")
+    sub.add_parser("work", help="recompute every dirty patient-day (adherence worker)")
+    adh = sub.add_parser("adherence", help="adherence over a range, from confirmed days only")
+    adh.add_argument("patient_id")
+    adh.add_argument("--role", choices=["controller", "rescue"], required=True)
+    adh.add_argument("--from", dest="first", type=date.fromisoformat, default=PERIOD_START)
+    adh.add_argument("--to", dest="last", type=date.fromisoformat, default=PERIOD_END)
     sub.add_parser("count", help="how many puffs are stored")
     chk = sub.add_parser("check", help="compare stored results with a run's truth file")
     chk.add_argument("run_dir", type=Path)
@@ -50,11 +57,30 @@ def main(argv: list[str] | None = None) -> int:
             f"read {stats.read} records: {stats.actuations} new puffs, {stats.syncs} new syncs, "
             f"rejected {dict(stats.rejected)}"
         )
+    elif args.cmd == "work":
+        with db.connect() as conn:
+            w = work.run(conn)
+        print(
+            f"claimed {w.claimed} dirty days, wrote {w.days_written} changed days, "
+            f"{w.replaced_confirmed} confirmed days replaced"
+        )
+    elif args.cmd == "adherence":
+        with db.connect() as conn:
+            rows = adherence.load(conn, args.patient_id, args.role, args.first, args.last)
+        fig = adherence.summarise(args.role, args.first, args.last, rows)
+        print(adherence.describe(fig))
+        print(NOT_MEDICAL)
     elif args.cmd == "check":
         puffs, meta = truth.read(args.run_dir)
         with db.connect() as conn:
             results = checker.check(
-                puffs, meta, db.stored_actuations(conn), db.rejection_counts(conn)
+                puffs,
+                meta,
+                db.stored_actuations(conn),
+                db.rejection_counts(conn),
+                days=[checker.StoredDay(*d) for d in db.stored_days(conn)],
+                sensors=db.sensor_roles(conn),
+                replaced_confirmed=db.replaced_confirmed_count(conn),
             )
         print(checker.format_report(results))
         print(NOT_MEDICAL)

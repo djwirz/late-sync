@@ -38,3 +38,54 @@ CREATE TABLE IF NOT EXISTS rejections (
     received_at      timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (source_partition, source_offset)
 );
+
+-- Slice 3. The regimen comes from the cohort's inhalers; rescue has no doses per day.
+ALTER TABLE sensors ADD COLUMN IF NOT EXISTS puffs_per_dose integer;
+ALTER TABLE sensors ADD COLUMN IF NOT EXISTS doses_per_day integer;
+
+-- Patient-days whose stored records changed; the ingester adds them in the same transaction as
+-- the record, the worker claims them (ADR 0003).
+CREATE TABLE IF NOT EXISTS dirty_days (
+    patient_id text NOT NULL,
+    role       text NOT NULL,
+    day        date NOT NULL,
+    PRIMARY KEY (patient_id, role, day)
+);
+
+-- What the worker last found complete for a role, so it knows which days a new sync can change.
+CREATE TABLE IF NOT EXISTS role_state (
+    patient_id       text NOT NULL,
+    role             text NOT NULL,
+    complete_through timestamptz,
+    PRIMARY KEY (patient_id, role)
+);
+
+-- A missing row means the day is unknown. `puffs` is NULL when no number may be reported: zero
+-- is only stored on a confirmed day (invariant 4). On a provisional day it is "at least".
+CREATE TABLE IF NOT EXISTS adherence_days (
+    patient_id      text NOT NULL,
+    role            text NOT NULL,
+    day             date NOT NULL,
+    status          text NOT NULL CHECK (status IN ('confirmed', 'provisional', 'unknown')),
+    puffs           integer CHECK (puffs >= 0),
+    doses_taken     integer,
+    doses_scheduled integer,
+    updated_at      timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (patient_id, role, day)
+);
+
+-- Every change to a day (spec 5.6). `replaced_confirmed` should stay zero: a confirmed day that
+-- changes is a bug until explained.
+CREATE TABLE IF NOT EXISTS adherence_history (
+    id                 bigserial PRIMARY KEY,
+    patient_id         text NOT NULL,
+    role               text NOT NULL,
+    day                date NOT NULL,
+    status             text NOT NULL,
+    puffs              integer,
+    doses_taken        integer,
+    doses_scheduled    integer,
+    previous_status    text,
+    replaced_confirmed boolean NOT NULL,
+    recorded_at        timestamptz NOT NULL DEFAULT now()
+);
