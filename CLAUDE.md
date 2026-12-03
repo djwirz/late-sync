@@ -3,7 +3,7 @@
 A Kafka pipeline for synthetic inhaler sensor events that arrive late, out of order or more than once, turned into controller and rescue adherence data that says how sure it is. The patients come from `synthetic-cohort`. Use they/them for Dan.
 
 ## Status
-Planned: PR #1 holds the spec, artifact spec and ADRs. No code yet. Slice 0 is in `synthetic-cohort` (spec §11).
+Planned: PR #1 holds the spec, artifact spec and ADRs. No code yet. Slice 0 is done: `synthetic-cohort` v0.3.0 (spec §11).
 
 ## How we work
 - Pull requests only. Never push to `main`. Merged PRs are the project's record.
