@@ -53,11 +53,11 @@ It shows Kafka consumers that are safe under redelivery, event time against arri
 
 ### 5.1 From synthetic-cohort
 
-The cohort (latest tag v0.2.0) holds prescriptions, not use. Of the 20 patients in its respiratory run (the cohort has 9 with asthma and 11 with COPD), only four have both a controller and a rescue inhaler that a sensor could attach to; most rescue prescriptions are nebulizer solution. Many controller prescriptions also say "take as needed" and one has no dosage at all, so neither role nor schedule can be read from `dosageInstruction`.
+The cohort's bundles hold prescriptions, not use. Of the 20 patients in its respiratory run (the cohort has 9 with asthma and 11 with COPD), only four have both a controller and a rescue inhaler that a sensor could attach to; most rescue prescriptions are nebulizer solution. Many controller prescriptions also say "take as needed" and one has no dosage at all, so neither role nor schedule can be read from `dosageInstruction`.
 
-So **a new synthetic-cohort release is needed first**. It is not v0.2.0: that tag is taken by one hand-written, instruction-like dosage text for a prompt-injection eval (that repo's ADR 0004) and adds no inhaler data. The release is not yet numbered or started. It adds a new file, proposed as `inhalers.json`, giving each respiratory patient a controller and a rescue inhaler (RxNorm code, form, puffs per dose, doses per day), each marked as from Synthea or assigned. Bundles and `members.json` stay byte-identical to v0.2.0. The exact shape is that repo's decision, in its own ADR. See ADR 0007.
+So **a new synthetic-cohort release was needed first**, and it is **v0.3.0** (released 2026-12-03; late-sync pins `--tag v0.3.0`). It is not v0.2.0: that tag was already taken by one hand-written, instruction-like dosage text for a prompt-injection eval (that repo's ADR 0004) and adds no inhaler data. v0.3.0 adds a new file, `inhalers.json`, giving each respiratory patient a controller and a rescue inhaler (RxNorm code, form, puffs per dose, doses per day), each product marked as from Synthea or assigned; the regimen is always assigned. Bundles and `members.json` stay byte-identical to v0.2.0. The shape is that repo's decision, in its own ADR 0005. See ADR 0007.
 
-Proposed interface: `synthetic_cohort.inhalers()`. Nothing of this exists yet: v0.2.0 has `bundle_dir()`, `manifest()`, `patients()` and `members()` only, and `synthetic-cohort check` counts patients with inhaler prescriptions, not assignments.
+Interface: `synthetic_cohort.inhalers()` returns 40 entries (one controller and one rescue for each of the 20 patients) with `patient_id`, `role`, `rxnorm`, `display`, `form`, `puffs_per_dose`, `doses_per_day` (null for rescue, which is as needed) and `source`. `patients()` lists the cohort. Every controller is twice daily; how often rescue is used is this project's to invent (§8).
 
 ### 5.2 Records on `sensor.records`
 
@@ -153,7 +153,7 @@ Python 3.12, uv, ruff, mypy (strict), pytest and Hypothesis. `confluent-kafka`, 
 
 ## 11. Slice plan
 
-0. **In synthetic-cohort (not started):** inhalers and schedules, in a release after v0.2.0 (§5.1).
+0. **In synthetic-cohort (done):** inhalers and schedules, released as v0.3.0 on 2026-12-03 (§5.1).
 1. **Walking skeleton:** Compose (Kafka, Postgres), the uv project, CI. The simulator sends clean puffs for the cohort; the ingester stores them.
 2. **Delivery faults:** sensor counters and syncs, duplicates, reordering, lateness, lost sensors; idempotent ingest; dead letters; truth file; checker for invariants 1, 2 and 6.
 3. **Completeness and adherence:** day statuses, dirty-day recompute, history, property tests; checker for 3 and 4.
