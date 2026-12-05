@@ -89,3 +89,6 @@ CREATE TABLE IF NOT EXISTS adherence_history (
 -- Slice 4: why a day that is otherwise complete is not confirmed (NULL, or 'clock_anomaly').
 ALTER TABLE adherence_days ADD COLUMN IF NOT EXISTS reason text;
 ALTER TABLE adherence_history ADD COLUMN IF NOT EXISTS reason text;
+
+-- Slice 5: the simulated time a replay step applied the change (NULL for the live worker).
+ALTER TABLE adherence_history ADD COLUMN IF NOT EXISTS as_of timestamptz;

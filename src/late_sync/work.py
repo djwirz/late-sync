@@ -7,7 +7,7 @@ stored.
 """
 
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import psycopg
 
@@ -30,7 +30,13 @@ class WorkStats:
     replaced_confirmed: int = 0  # should stay zero (spec 5.3)
 
 
-def _recompute_role(conn: psycopg.Connection, patient_id: str, role: str, stats: WorkStats) -> None:
+def _recompute_role(
+    conn: psycopg.Connection,
+    patient_id: str,
+    role: str,
+    stats: WorkStats,
+    as_of: datetime | None = None,
+) -> None:
     sensors = conn.execute(
         "SELECT sensor_id, puffs_per_dose, doses_per_day FROM sensors"
         " WHERE patient_id = %s AND role = %s ORDER BY sensor_id",
@@ -93,24 +99,24 @@ def _recompute_role(conn: psycopg.Connection, patient_id: str, role: str, stats:
         )
         conn.execute(
             "INSERT INTO adherence_history (patient_id, role, day, status, puffs, doses_taken,"
-            " doses_scheduled, reason, previous_status, replaced_confirmed)"
-            " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
-            (patient_id, role, day, *new, previous, replaced),
+            " doses_scheduled, reason, previous_status, replaced_confirmed, as_of)"
+            " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            (patient_id, role, day, *new, previous, replaced, as_of),
         )
         stats.days_written += 1
         stats.replaced_confirmed += replaced
         day += timedelta(days=1)
 
 
-def run(conn: psycopg.Connection) -> WorkStats:
+def run(conn: psycopg.Connection, as_of: datetime | None = None) -> WorkStats:
     """One pass over every role with a dirty day, in one transaction. Dirty rows added meanwhile
-    wait for the next pass."""
+    wait for the next pass. `as_of` (replay only) is the simulated time written to the history."""
     stats = WorkStats()
     try:
         rows = conn.execute("DELETE FROM dirty_days RETURNING patient_id, role, day").fetchall()
         stats.claimed = len(rows)
         for patient_id, role in sorted({(r[0], r[1]) for r in rows}):
-            _recompute_role(conn, patient_id, role, stats)
+            _recompute_role(conn, patient_id, role, stats, as_of)
         conn.commit()
     except BaseException:
         conn.rollback()

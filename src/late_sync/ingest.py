@@ -102,6 +102,25 @@ def _handle(
     return rec.type, new, reason
 
 
+def store_record(
+    cur: psycopg.Cursor,
+    known: dict[str, tuple[str, str]],
+    raw: bytes,
+    partition: int,
+    offset: int,
+) -> tuple[str, bool, str | None]:
+    """Store one record and note a rejection, as the ingester does. Replay uses it too, so the
+    rebuilt tables come from the same code (ADR 0010). Returns (kind, new, reject reason)."""
+    kind, new, reason = _handle(cur, known, raw)
+    if reason is not None:
+        cur.execute(
+            "INSERT INTO rejections (source_partition, source_offset, reason)"
+            " VALUES (%s, %s, %s) ON CONFLICT DO NOTHING",
+            (partition, offset, reason),
+        )
+    return kind, new, reason
+
+
 def _dead_letter(p: Producer, m: Message, reason: str) -> None:
     value = m.value() or b""
     body = {
@@ -143,16 +162,16 @@ def run(conn: psycopg.Connection, until_idle: bool = False) -> Stats:
                         if err.code() == KafkaError._PARTITION_EOF:
                             continue
                         raise RuntimeError(str(err))
-                    kind, new, reason = _handle(cur, known, m.value() or b"")
+                    partition, offset = m.partition(), m.offset()
+                    if partition is None or offset is None:
+                        raise RuntimeError("a message without a position")
+                    kind, new, reason = store_record(
+                        cur, known, m.value() or b"", partition, offset
+                    )
                     stats.read += 1
                     if reason is not None:
                         rejected.append((m, reason))
                         stats.rejected[reason] += 1
-                        cur.execute(
-                            "INSERT INTO rejections (source_partition, source_offset, reason)"
-                            " VALUES (%s, %s, %s) ON CONFLICT DO NOTHING",
-                            (m.partition(), m.offset(), reason),
-                        )
                     elif new and kind == "actuation":
                         stats.actuations += 1
                     elif new:

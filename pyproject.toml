@@ -6,7 +6,9 @@ readme = "README.md"
 requires-python = "==3.12.*"
 dependencies = [
     "confluent-kafka>=2.16.2",
+    "duckdb>=2.0.1",
     "psycopg[binary]>=3.3.9",
+    "pyarrow>=26.0.1",
     "pydantic>=2.14.4",
     "synthetic-cohort",
 ]
@@ -40,6 +42,10 @@ select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "S", "PT"]
 strict = true
 python_version = "3.12"
 files = ["src", "tests"]
+
+[[tool.mypy.overrides]]
+module = ["pyarrow", "pyarrow.*"]
+ignore_missing_imports = true  # no type stubs; the archive code is small and tested
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -2,6 +2,7 @@
 
 import os
 from datetime import date
+from pathlib import Path
 
 TOPIC = "sensor.records"
 REJECTED_TOPIC = "sensor.rejected"
@@ -12,7 +13,16 @@ PERIOD_START = date(2026, 8, 3)
 PERIOD_END = date(2026, 11, 1)  # inclusive
 TIMEZONE = "America/New_York"
 
+# Slice 5 (ADR 0010): the simulated time a record arrived, as a gateway would stamp it.
+RECEIVED_AT_HEADER = "received-at"
+CONSUMER_GROUPS = ("late-sync-ingester", "late-sync-archiver")
+REPLAY_SCHEMA = "replay"
+
 NOT_MEDICAL = "Synthetic data. Not a medical device; gives no clinical advice."
+
+
+def archive_dir() -> Path:
+    return Path(os.environ.get("LATE_SYNC_ARCHIVE", "archive"))
 
 
 def batch_size() -> int:

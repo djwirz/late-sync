@@ -1,10 +1,24 @@
 import argparse
+import shutil
 import sys
 from datetime import date
 from pathlib import Path
 
-from late_sync import adherence, checker, db, enrol, ingest, kafka, simulate, truth, work
-from late_sync.config import NOT_MEDICAL, PERIOD_END, PERIOD_START
+from late_sync import (
+    adherence,
+    archive,
+    checker,
+    db,
+    enrol,
+    ingest,
+    kafka,
+    replay,
+    report,
+    simulate,
+    truth,
+    work,
+)
+from late_sync.config import NOT_MEDICAL, PERIOD_END, PERIOD_START, archive_dir
 from late_sync.simulate import Settings
 
 
@@ -19,6 +33,12 @@ def main(argv: list[str] | None = None) -> int:
     sim.add_argument("--out", type=Path, help="where to write the truth file (default runs/seed-N)")
     ing = sub.add_parser("ingest", help="store records from Kafka in Postgres")
     ing.add_argument("--until-idle", action="store_true", help="stop when nothing new arrives")
+    arc = sub.add_parser("archive", help="write every record from Kafka to Parquet files")
+    arc.add_argument("--until-idle", action="store_true", help="stop when nothing new arrives")
+    rep = sub.add_parser("replay", help="rebuild the tables from the archive and compare")
+    rep.add_argument("--shuffle", type=int, metavar="SEED", help="apply records in a random order")
+    rep.add_argument("--one-pass", action="store_true", help="one worker pass, not a day at a time")
+    sub.add_parser("report", help="when data arrived: delay from puff to arrival and to confirmed")
     sub.add_parser("work", help="recompute every dirty patient-day (adherence worker)")
     adh = sub.add_parser("adherence", help="adherence over a range, from confirmed days only")
     adh.add_argument("patient_id")
@@ -42,13 +62,14 @@ def main(argv: list[str] | None = None) -> int:
         with db.connect() as conn:
             db.apply_schema(conn)
             db.reset(conn)
-        print("topics and tables emptied")
+        shutil.rmtree(archive_dir(), ignore_errors=True)
+        print("topics, tables and the archive emptied")
     elif args.cmd == "simulate":
         settings = Settings.clean() if args.no_faults else Settings()
         run = simulate.plan_run(args.seed, enrol.sensors(), settings)
         out = args.out or Path("runs") / f"seed-{args.seed}"
         simulate.save_truth(run, out)
-        sent = kafka.produce((d.key, d.value) for d in run.deliveries)
+        sent = kafka.produce_at((d.key, d.value, d.arrival) for d in run.deliveries)
         print(f"sent {sent} records ({len(run.truth)} puffs, seed {args.seed}); truth in {out}")
     elif args.cmd == "ingest":
         with db.connect() as conn:
@@ -57,6 +78,20 @@ def main(argv: list[str] | None = None) -> int:
             f"read {stats.read} records: {stats.actuations} new puffs, {stats.syncs} new syncs, "
             f"rejected {dict(stats.rejected)}"
         )
+    elif args.cmd == "archive":
+        written = archive.run(until_idle=args.until_idle)
+        on_disk, unique = archive.count_files_rows()
+        print(f"archived {written} records this run; {on_disk} rows on disk, {unique} unique")
+    elif args.cmd == "replay":
+        records, steps = replay.rebuild(args.shuffle, stepped=not args.one_pass)
+        with db.connect() as conn:
+            rebuilt = replay.compare(conn)
+        print(f"replayed {records} archived records in {steps} step(s) into schema replay")
+        print(checker.format_report([checker.check_rebuild(rebuilt)]))
+        return 0 if rebuilt.ok else 1
+    elif args.cmd == "report":
+        with db.connect() as conn:
+            print(report.build(conn))
     elif args.cmd == "work":
         with db.connect() as conn:
             w = work.run(conn)
@@ -81,6 +116,7 @@ def main(argv: list[str] | None = None) -> int:
                 days=[checker.StoredDay(*d) for d in db.stored_days(conn)],
                 sensors=db.sensor_roles(conn),
                 replaced_confirmed=db.replaced_confirmed_count(conn),
+                rebuild=replay.compare(conn) if replay.exists(conn) else None,
             )
         print(checker.format_report(results))
         print(NOT_MEDICAL)

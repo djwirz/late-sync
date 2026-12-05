@@ -1,11 +1,25 @@
 import importlib.resources
 from collections import Counter
+from dataclasses import dataclass
 from datetime import date, datetime
 
 import psycopg
 
 from late_sync.config import db_dsn
 from late_sync.enrol import Sensor
+
+
+@dataclass(frozen=True)
+class Rebuild:
+    """What a replay of the archive found (invariant 5): rows that differ, per table."""
+
+    days: int
+    differences: dict[str, int]
+    replaced_confirmed: int  # confirmed days the replay had to change later; should stay zero
+
+    @property
+    def ok(self) -> bool:
+        return not any(self.differences.values()) and not self.replaced_confirmed
 
 
 def connect() -> psycopg.Connection:
