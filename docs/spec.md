@@ -44,7 +44,7 @@ It shows Kafka consumers that are safe under redelivery, event time against arri
 |---|---|
 | `simulate` | From a seed and the cohort: true puffs, sensor memory, sync times, faults. Produces records and writes the truth file. |
 | ingester | Validates, stores each record once, marks affected patient-days dirty, then commits its offset. Bad records go to `sensor.rejected`. |
-| adherence worker | Recomputes each dirty patient-day from the stored records and sets its status. |
+| adherence worker | Recomputes each patient role that has a dirty day, over its whole span, from the stored records, and sets each day's status. A clock correction can move a puff to another day, so one dirty day is not enough to know what changed. |
 | archiver | Its own consumer group. Writes every record, duplicates included, to Parquet. |
 | FHIR export | Turns adherence days into FHIR R4 resources. |
 | checker | Compares stored results with the truth file and reports each invariant. |
@@ -84,11 +84,17 @@ A sensor is **complete through time T** when there is a sync at T and every `seq
 | `provisional` | some data for the day is here (a puff is stored in it, or a sync's time falls inside it) but completeness is not proven; the count can still rise |
 | `unknown` | nothing says anything about the day yet. Not stored as a row: a missing row means unknown |
 
-Completeness is judged per sensor on the sensor's own time axis, and a sensor counts as enrolled from the start of the simulated period. A role is complete through the earliest of its sensors. A number is only reported as zero on a `confirmed` day: on an `unknown` day, or a `provisional` day with no puffs seen, it is empty, and a provisional count above zero means "at least". Day boundaries are local to the patient (all America/New_York for this cohort), so 2026-11-01 is 25 hours long. A `confirmed` day shouldn't change. If it does (a sensor clock reset, say), the change is kept in history and counted in a metric, and it's treated as a bug until explained.
+Completeness is judged per sensor on the phone's time axis (a sync says that at phone time P the sensor had recorded exactly seqs 1 to L; the phone clock is trusted, an invented simplification), and a sensor counts as enrolled from the start of the simulated period. A role is complete through the earliest of its sensors. A number is only reported as zero on a `confirmed` day: on an `unknown` day, or a `provisional` day with no puffs seen, it is empty, and a provisional count above zero means "at least". Day boundaries are local to the patient (all America/New_York for this cohort), so 2026-11-01 is 25 hours long. A day that overlaps an interval where the sensor clock jumped or ran backwards (§5.4) is never `confirmed`: it is `provisional` with reason `clock_anomaly`. A `confirmed` day shouldn't change. If it does (a sensor clock reset, say), the change is kept in history and counted in a metric, and it's treated as a bug until explained.
 
 ### 5.4 Time
 
-The sensor's clock drifts. Each sync gives the sensor's time and the phone's time together, which gives an offset to correct by. Raw sensor time is stored and never overwritten; corrected time is derived. Because correction is approximate, completeness is judged with a margin, and the checker allows a puff within that margin of midnight to fall on either day. How big the margin is and how offsets are interpolated is open (§12).
+The sensor's clock drifts. Each sync gives the sensor's time and the phone's time together, which gives an offset to correct by. Raw sensor time is stored and never overwritten; corrected time is derived. Completeness does not use the sensor's clock at all (§5.3); the clock only decides which day a puff falls on.
+
+Method (slice 4). The two delivered syncs around a puff, found by their `last_seq`, bracket it in phone time without trusting any clock. Its corrected time is the sensor time plus the offset (phone minus sensor), interpolated linearly between those two syncs and clamped into the bracket. Before the first sync its offset is held, after a check that it is plausible at enrolment (10 minutes plus drift). A puff newer than every delivered sync is not placed on any day.
+
+Resets. If the offset changes between two syncs by more than 500 ppm of the elapsed time plus 60 seconds, or sensor time runs backwards, that interval is suspect. Puffs in it are not placed, and a day overlapping it cannot be confirmed. The 500 ppm, 60 s and 10 minute figures are this pipeline's assumptions, well above the simulator's drift (invented, §8).
+
+Margin. A puff within 15 minutes of local midnight may belong to either day, so the checker accepts a confirmed count between the puffs clearly inside the day and those within the margin outside it. The margin applies to day assignment, not to completeness. A unit test measures the worst placement error in simulated runs (about 35 seconds) and requires it below the margin, so the margin is generous on purpose. Settled in slice 4 (§12).
 
 ### 5.5 Adherence
 
@@ -133,14 +139,14 @@ Respiratory view can't get this from the SMART Health IT launcher's hosted patie
 | The ingester dies mid-batch | Uncommitted offsets are redelivered; the unique key absorbs the repeats. |
 | A malformed or unknown-sensor record | Dead-lettered with a reason; the consumer carries on. |
 | Two different puffs claim one `(sensor_id, seq)` | Rejected and counted. Not silently overwritten. |
-| Sensor clock reset or far wrong | Open (§12). |
+| Sensor clock reset or far wrong | The interval is suspect; its puffs are not placed and its days stay `provisional` with reason `clock_anomaly` (§5.4). |
 | Postgres is down | The ingester stops committing and retries; Kafka holds the backlog. |
 
 ## 8. Simulator
 
 Seeded and reproducible: the same seed, cohort version and settings give the same records and truth. It models, per patient: how well they keep to the controller schedule, rescue use with a few bad spells, how often the phone is near, long gaps, sensors that stop, clock drift, lost acknowledgements. Each parameter is written down as invented or sourced from public material. Delivery is replayed on a compressed clock, so months of data run in minutes.
 
-Since slice 2 it models phone syncs (a patient's phone is near with some chance each day, with occasional long gaps), sensors that stop syncing for good, batches that arrive shuffled with the sync anywhere in them, puffs a sync covers that arrive only in a later batch, batches sent twice, and a few bad records (malformed, unknown sensor, conflicting puff). Every rate is invented and sits in `Settings` in `simulate.py`. Clock drift is slice 4. It writes a truth file, `runs/seed-N/truth.jsonl` (each true puff, how often it was sent) and `run.json` (seed, cohort version, settings, how many bad records were injected). Only the checker reads it (invariant 6): the checker scans the package to show no pipeline module imports or names it, which is evidence from structure, not a proof.
+Since slice 2 it models phone syncs (a patient's phone is near with some chance each day, with occasional long gaps), sensors that stop syncing for good, batches that arrive shuffled with the sync anywhere in them, puffs a sync covers that arrive only in a later batch, batches sent twice, and a few bad records (malformed, unknown sensor, conflicting puff). Every rate is invented and sits in `Settings` in `simulate.py`. Since slice 4 each sensor has a clock that is wrong by up to 2 minutes at the start, drifts up to about 100 ppm, and wobbles by about 30 ppm from week to week; 10% of sensors also have one clock jump of 1 hour to 40 days either way (counter unaffected). All invented, none from a real product. Rescue uses are drawn as UTC instants inside the local day, and each rescue sensor gets a use within 5 minutes of a local midnight and, on 2026-11-01 (25 hours), two uses in the repeated 01:00 hour. Syncs continue 3 days after the period so the last days can settle. It writes a truth file, `runs/seed-N/truth.jsonl` (each true puff with its true time, its raw sensor time and how often it was sent) and `run.json` (seed, cohort version, settings, how many bad records and clock resets were injected). Only the checker reads it (invariant 6): the checker scans the package to show no pipeline module imports or names it, which is evidence from structure, not a proof.
 
 ## 9. Stack
 
@@ -170,7 +176,7 @@ Python 3.12, uv, ruff, mypy (strict), pytest and Hypothesis. `confluent-kafka`, 
 | # | Question | Leaning | By |
 |---|---|---|---|
 | 1 | How are partial days and `unknown` days exported to FHIR? An absent Observation, or one with `dataAbsentReason`? | An explicit one: absence is the thing this project warns about | slice 6 |
-| 2 | Clock correction: margin size, interpolation between syncs, and what a clock reset does | Linear between syncs; a reset makes the days unconfirmable | slice 4 |
+| 2 | ~~Clock correction: margin size, interpolation between syncs, and what a clock reset does~~ **Settled in slice 4 (§5.4):** linear between syncs, 15 minute margin on day assignment, a reset makes the affected days unconfirmable. A counter reset is still not handled (ADR 0004) | | slice 4 |
 | 3 | Can a patient have two sensors for one role over time (replacement)? | **Settled in slice 3 for v1:** no, one sensor per patient and role. The completeness code takes a list of sensors per role, so replacement with enrolment date ranges can be added without changing it | later |
 | 4 | ~~Which period does the simulator cover?~~ **Settled in slice 1:** 13 weeks of local days, 2026-08-03 to 2026-11-01 inclusive (91 days), ending on the cohort's reference date, which is also a daylight saving change. A default setting in `config.py`, not a rule | | slice 1 |
 | 5 | Does HAPI keep the cohort's patient ids when loading Synthea's transaction bundles? | Check how FHIR over MCP loads them | slice 6 |

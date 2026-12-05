@@ -1,6 +1,7 @@
 """Completeness and day results (spec 5.3, 5.5; ADR 0004). Pure: no database, no clock.
 
-A sensor is complete through a sync's time when every seq up to the sync's `last_seq` is stored.
+A sensor is complete through a sync's phone time when every seq up to the sync's `last_seq` is
+stored (the phone's clock is the trusted one; sensor clock error only moves puffs between days).
 A day is `confirmed` when every sensor in the role is complete through its end, `provisional`
 when some data for it is here, and `unknown` otherwise. Silence is never zero: a number is only
 reported as zero on a confirmed day.
@@ -33,6 +34,7 @@ class DayResult:
     )  # None = no number may be reported; above zero on a provisional day = at least
     doses_taken: int | None  # controller only
     doses_scheduled: int | None  # controller only
+    reason: str | None = None  # why a day that looks complete is not confirmed: "clock_anomaly"
 
 
 def local_day(t: datetime) -> date:
@@ -71,14 +73,21 @@ def day_result(
     puff_times: Iterable[datetime],
     sync_times: Iterable[datetime],
     regimen: Regimen,
+    suspect: Iterable[tuple[datetime, datetime]] = (),
 ) -> DayResult:
+    """`puff_times` are puffs placed on the phone's clock; `sync_times` are phone times;
+    `suspect` are windows where a sensor clock jumped (puffs in them are not in `puff_times`)."""
     start, end = day_window(day)
     seen = sum(1 for t in puff_times if start <= t < end)
     sync_inside = any(start <= t < end for t in sync_times)
-    if role_complete is not None and role_complete >= end:
+    reason = None
+    held = any(a < end and b > start for a, b in suspect)
+    if role_complete is not None and role_complete >= end and not held:
         status: Status = "confirmed"
         puffs: int | None = seen
     elif seen > 0 or sync_inside:
+        if role_complete is not None and role_complete >= end:
+            reason = "clock_anomaly"
         status = "provisional"
         puffs = seen if seen > 0 else None  # silence isn't zero
     else:
@@ -87,5 +96,5 @@ def day_result(
         taken = (
             None if puffs is None else min(puffs // regimen.puffs_per_dose, regimen.doses_per_day)
         )
-        return DayResult(status, puffs, taken, regimen.doses_per_day)
-    return DayResult(status, puffs, None, None)
+        return DayResult(status, puffs, taken, regimen.doses_per_day, reason)
+    return DayResult(status, puffs, None, None, reason)
