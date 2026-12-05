@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 from confluent_kafka import Consumer
 
-from late_sync import checker, db, enrol, ingest, kafka, simulate, work
+from late_sync import archive, checker, db, enrol, ingest, kafka, replay, report, simulate, work
 from late_sync.config import REJECTED_TOPIC, kafka_bootstrap
 from late_sync.records import Actuation, Sync
 from late_sync.simulate import Run, Settings
@@ -32,10 +32,10 @@ def stack() -> None:
 
 
 def _send(run: Run) -> None:
-    kafka.produce((d.key, d.value) for d in run.deliveries)
+    kafka.produce_at((d.key, d.value, d.arrival) for d in run.deliveries)
 
 
-def _check(run: Run, tmp_path: Path) -> list[checker.Result]:
+def _check(run: Run, tmp_path: Path, rebuild: db.Rebuild | None = None) -> list[checker.Result]:
     simulate.save_truth(run, tmp_path)
     from late_sync import truth  # the test plays the checker's role
 
@@ -49,6 +49,7 @@ def _check(run: Run, tmp_path: Path) -> list[checker.Result]:
             days=[checker.StoredDay(*d) for d in db.stored_days(conn)],
             sensors=db.sensor_roles(conn),
             replaced_confirmed=db.replaced_confirmed_count(conn),
+            rebuild=rebuild,
         )
 
 
@@ -253,3 +254,83 @@ def test_a_late_sync_takes_a_day_from_provisional_to_confirmed_and_history_says_
             " AND day = '2026-10-09'", (sensor.patient_id,),
         ).fetchone()  # fmt: skip
         assert zero == ("confirmed", 0)
+
+
+def test_the_archive_rebuilds_the_same_tables_and_the_check_can_fail(
+    stack: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("LATE_SYNC_ARCHIVE", str(tmp_path / "archive"))
+    run = simulate.plan_run(1, enrol.sensors())
+    _send(run)
+    with db.connect() as conn:
+        ingest.run(conn, until_idle=True)
+        work.run(conn)
+    archive.run(until_idle=True)
+
+    # Every record sent is archived, as received, duplicates and bad records included.
+    on_disk, unique = archive.count_files_rows()
+    assert (on_disk, unique) == (len(run.deliveries), len(run.deliveries))
+    assert all(r.received_at is not None for r in archive.read_unique())
+
+    # Stepped by arrival day, the replay gives the same tables and never changes a confirmed day.
+    replay.rebuild()
+    with db.connect() as conn:
+        rebuilt = replay.compare(conn)
+        assert rebuilt.days > 0
+        assert rebuilt.ok, rebuilt
+        assert "Puff to arrival" in report.build(conn)
+        assert "the next day" in report.build(conn)  # the replay history gave real lags
+    results = _check(run, tmp_path, rebuilt)
+    assert {r.invariant: r.ok for r in results}["5"] is True
+    assert not checker.failed(results)
+
+    # One pass gives the same tables as a day at a time. A second pass over Kafka from fresh
+    # offsets repeats records in the files; reading deduplicates, so the tables stay the same.
+    replay.rebuild(stepped=False)
+    with db.connect() as conn:
+        assert replay.compare(conn).ok
+    monkeypatch.setenv("LATE_SYNC_BATCH", "333")  # cut differently, so the files don't coincide
+    archive.run(until_idle=True, group=f"test-{time.time_ns()}")
+    on_disk, unique = archive.count_files_rows()
+    assert unique == len(run.deliveries)
+    assert on_disk > unique  # some records are in the archive twice
+    replay.rebuild(stepped=False)
+    with db.connect() as conn:
+        assert replay.compare(conn).ok
+
+    # The comparison has teeth: an archive missing a record, or a live day made wrong, is caught.
+    short = tmp_path / "short"
+    archive.write_batch(archive.read_unique()[1:], short)
+    monkeypatch.setenv("LATE_SYNC_ARCHIVE", str(short))
+    replay.rebuild(stepped=False)
+    with db.connect() as conn:
+        broken = replay.compare(conn)
+        assert not broken.ok
+        assert checker.check_rebuild(broken).ok is False
+    monkeypatch.setenv("LATE_SYNC_ARCHIVE", str(tmp_path / "archive"))
+    replay.rebuild(stepped=False)
+    with db.connect() as conn:
+        conn.execute(
+            "UPDATE adherence_days SET puffs = puffs + 1 WHERE (patient_id, role, day) ="
+            " (SELECT patient_id, role, day FROM adherence_days WHERE status = 'confirmed' LIMIT 1)"
+        )
+        conn.commit()
+        assert not replay.compare(conn).ok
+
+
+def test_a_replay_in_any_order_gives_the_same_tables(
+    stack: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Without conflicting puffs, which of two claims on one (sensor_id, seq) is kept would depend
+    # on the order; everything else must not.
+    monkeypatch.setenv("LATE_SYNC_ARCHIVE", str(tmp_path / "archive"))
+    run = simulate.plan_run(2, enrol.sensors(), replace(Settings(), conflicting=0))
+    _send(run)
+    with db.connect() as conn:
+        ingest.run(conn, until_idle=True)
+        work.run(conn)
+    archive.run(until_idle=True)
+    for seed in (7, 8):
+        replay.rebuild(shuffle_seed=seed)
+        with db.connect() as conn:
+            assert replay.compare(conn).ok

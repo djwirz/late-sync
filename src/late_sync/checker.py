@@ -1,8 +1,9 @@
 """The checker: compares what the pipeline stored with the truth file (spec 7).
 
-It is the only reader of the truth file. It checks invariants 1, 2, 3, 4 and 6; 5 needs replay
-(slice 5) and is reported as not checked. Day boundaries are worked out here again, on their own,
-so a mistake in the pipeline's day maths can't hide a matching mistake in the checker.
+It is the only reader of the truth file. It checks invariants 1, 2, 3, 4 and 6 against the truth.
+Invariant 5 needs no truth: it is the result of a replay of the archive, passed in when there is
+one. Day boundaries are worked out here again, on their own, so a mistake in the pipeline's day
+maths can't hide a matching mistake in the checker.
 """
 
 import ast
@@ -15,6 +16,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from late_sync.config import MARGIN_MINUTES, TIMEZONE
+from late_sync.db import Rebuild
 from late_sync.truth import TruthPuff
 
 # Only these modules may touch the truth file. `cli` just dispatches to them.
@@ -75,6 +77,7 @@ def check(
     days: list[StoredDay] | None = None,
     sensors: dict[str, tuple[str, str]] | None = None,
     replaced_confirmed: int = 0,
+    rebuild: Rebuild | None = None,
 ) -> list[Result]:
     offenders = pipeline_reads_truth() if offenders is None else offenders
     truth_by_key = {(p.sensor_id, p.seq): p for p in puffs}
@@ -124,7 +127,7 @@ def check(
             f"injected {dict(sorted(injected.items()))}",
         ),
         *_check_days(puffs, days, sensors, replaced_confirmed, meta),
-        Result("5", "Rebuildable", None, "not checked yet (slice 5)"),
+        check_rebuild(rebuild),
         Result(
             "6",
             "The pipeline never reads the truth file",
@@ -133,6 +136,20 @@ def check(
             + ("no pipeline module imports or names it" if not offenders else "; ".join(offenders)),
         ),
     ]
+
+
+def check_rebuild(rebuild: Rebuild | None) -> Result:
+    if rebuild is None:
+        return Result("5", "Rebuildable", None, "not checked (run `late-sync replay` first)")
+    diffs = {t: n for t, n in rebuild.differences.items() if n}
+    return Result(
+        "5",
+        "Rebuildable",
+        rebuild.ok,
+        f"replay of the archive gave {rebuild.days} day rows; rows that differ from the live "
+        f"tables: {diffs or 'none'}; {rebuild.replaced_confirmed} confirmed days changed "
+        f"during the replay",
+    )
 
 
 def _check_days(

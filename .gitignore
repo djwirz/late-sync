@@ -16,5 +16,6 @@ build/
 *.log
 # Simulator output, truth files and the Parquet archive; summaries worth keeping go in docs/.
 runs/
+archive/
 *.parquet
 *.duckdb

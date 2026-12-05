@@ -45,7 +45,9 @@ It shows Kafka consumers that are safe under redelivery, event time against arri
 | `simulate` | From a seed and the cohort: true puffs, sensor memory, sync times, faults. Produces records and writes the truth file. |
 | ingester | Validates, stores each record once, marks affected patient-days dirty, then commits its offset. Bad records go to `sensor.rejected`. |
 | adherence worker | Recomputes each patient role that has a dirty day, over its whole span, from the stored records, and sets each day's status. A clock correction can move a puff to another day, so one dirty day is not enough to know what changed. |
-| archiver | Its own consumer group. Writes every record, duplicates included, to Parquet. |
+| archiver | Its own consumer group. Writes every record, duplicates and bad records included, as received to Parquet, with the simulated arrival time from the `received-at` header (ADR 0010). Never parses. |
+| replay | Rebuilds the tables from the archive into a scratch schema with the ingest code and the worker, then compares them with the live ones (invariant 5). |
+| report | DuckDB over the archive and the replay: delay from puff to arrival, and from a day's end to `confirmed`. |
 | FHIR export | Turns adherence days into FHIR R4 resources. |
 | checker | Compares stored results with the truth file and reports each invariant. |
 
@@ -136,9 +138,10 @@ Respiratory view can't get this from the SMART Health IT launcher's hosted patie
 | Records arrive out of order or weeks late | Their days are marked dirty and recomputed. |
 | The sync arrives before some of its puffs | The sensor isn't complete until the gap fills. |
 | A sensor is lost and never syncs again | Its days stay `unknown` or `provisional` for good. |
+| The archiver dies between writing a file and committing offsets | The batch is written again; readers keep one row per `(partition, offset)` (ADR 0010). |
 | The ingester dies mid-batch | Uncommitted offsets are redelivered; the unique key absorbs the repeats. |
 | A malformed or unknown-sensor record | Dead-lettered with a reason; the consumer carries on. |
-| Two different puffs claim one `(sensor_id, seq)` | Rejected and counted. Not silently overwritten. |
+| Two different puffs claim one `(sensor_id, seq)` | The first one stays; the other is rejected and counted. Not silently overwritten. Which one is first depends on arrival order (ADR 0010). |
 | Sensor clock reset or far wrong | The interval is suspect; its puffs are not placed and its days stay `provisional` with reason `clock_anomaly` (§5.4). |
 | Postgres is down | The ingester stops committing and retries; Kafka holds the backlog. |
 
@@ -146,18 +149,18 @@ Respiratory view can't get this from the SMART Health IT launcher's hosted patie
 
 Seeded and reproducible: the same seed, cohort version and settings give the same records and truth. It models, per patient: how well they keep to the controller schedule, rescue use with a few bad spells, how often the phone is near, long gaps, sensors that stop, clock drift, lost acknowledgements. Each parameter is written down as invented or sourced from public material. Delivery is replayed on a compressed clock, so months of data run in minutes.
 
-Since slice 2 it models phone syncs (a patient's phone is near with some chance each day, with occasional long gaps), sensors that stop syncing for good, batches that arrive shuffled with the sync anywhere in them, puffs a sync covers that arrive only in a later batch, batches sent twice, and a few bad records (malformed, unknown sensor, conflicting puff). Every rate is invented and sits in `Settings` in `simulate.py`. Since slice 4 each sensor has a clock that is wrong by up to 2 minutes at the start, drifts up to about 100 ppm, and wobbles by about 30 ppm from week to week; 10% of sensors also have one clock jump of 1 hour to 40 days either way (counter unaffected). All invented, none from a real product. Rescue uses are drawn as UTC instants inside the local day, and each rescue sensor gets a use within 5 minutes of a local midnight and, on 2026-11-01 (25 hours), two uses in the repeated 01:00 hour. Syncs continue 3 days after the period so the last days can settle. It writes a truth file, `runs/seed-N/truth.jsonl` (each true puff with its true time, its raw sensor time and how often it was sent) and `run.json` (seed, cohort version, settings, how many bad records and clock resets were injected). Only the checker reads it (invariant 6): the checker scans the package to show no pipeline module imports or names it, which is evidence from structure, not a proof.
+Since slice 2 it models phone syncs (a patient's phone is near with some chance each day, with occasional long gaps), sensors that stop syncing for good, batches that arrive shuffled with the sync anywhere in them, puffs a sync covers that arrive only in a later batch, batches sent twice, and a few bad records (malformed, unknown sensor, conflicting puff). Every rate is invented and sits in `Settings` in `simulate.py`. Since slice 4 each sensor has a clock that is wrong by up to 2 minutes at the start, drifts up to about 100 ppm, and wobbles by about 30 ppm from week to week; 10% of sensors also have one clock jump of 1 hour to 40 days either way (counter unaffected). All invented, none from a real product. Rescue uses are drawn as UTC instants inside the local day, and each rescue sensor gets a use within 5 minutes of a local midnight and, on 2026-11-01 (25 hours), two uses in the repeated 01:00 hour. Syncs continue 3 days after the period so the last days can settle. It writes a truth file, `runs/seed-N/truth.jsonl` (each true puff with its true time, its raw sensor time and how often it was sent) and `run.json` (seed, cohort version, settings, how many bad records and clock resets were injected). Since slice 5 each record is also sent with a `received-at` header, the simulated time it arrives (what a gateway would stamp), because delivery is replayed on a compressed clock (ADR 0010). Only the checker reads the truth file (invariant 6): the checker scans the package to show no pipeline module imports or names it, which is evidence from structure, not a proof.
 
 ## 9. Stack
 
-Python 3.12, uv, ruff, mypy (strict), pytest and Hypothesis. `confluent-kafka`, `psycopg`, pydantic, PyArrow, DuckDB, `prometheus-client`. Apache Kafka (KRaft), Postgres, HAPI FHIR, Prometheus and Grafana in Docker Compose. Versions checked on 2026-12-03 against PyPI and Docker Hub (slice 1): confluent-kafka 2.16.2, psycopg 3.3.9, pydantic 2.14.4, pytest 9.2.0, Hypothesis 6.170.27 (checked again when slice 3 first used it), ruff 0.17.6, mypy 2.4.1, uv 0.13.9, `apache/kafka:4.4.0`, `postgres:18.7`. PyArrow, DuckDB, `prometheus-client`, HAPI, Prometheus and Grafana are checked in the slice that first uses them. Python is `==3.12.*` because synthetic-cohort requires it.
+Python 3.12, uv, ruff, mypy (strict), pytest and Hypothesis. `confluent-kafka`, `psycopg`, pydantic, PyArrow, DuckDB, `prometheus-client`. Apache Kafka (KRaft), Postgres, HAPI FHIR, Prometheus and Grafana in Docker Compose. Versions checked on 2026-12-03 against PyPI and Docker Hub (slice 1): confluent-kafka 2.16.2, psycopg 3.3.9, pydantic 2.14.4, pytest 9.2.0, Hypothesis 6.170.27 (checked again when slice 3 first used it), ruff 0.17.6, mypy 2.4.1, uv 0.13.9, `apache/kafka:4.4.0`, `postgres:18.7`. PyArrow 26.0.1 and DuckDB 2.0.1 were checked on 2026-12-05 (slice 5). `prometheus-client`, HAPI, Prometheus and Grafana are checked in the slice that first uses them. Python is `==3.12.*` because synthetic-cohort requires it.
 
 ## 10. Testing and CI
 
 - **Unit:** completeness, day assignment, adherence rules, record validation.
 - **Property:** any permutation and duplication of a sensor's records gives the same tables.
 - **Integration:** real Kafka and Postgres containers, including killing the ingester mid-batch.
-- **End to end:** a seeded run with all faults on, then the checker; then a replay and a comparison.
+- **End to end:** a seeded run with all faults on, then the checker; then a replay from the archive and a comparison (invariant 5). The tests also show the comparison can fail: an archive missing a record, or a live day changed by hand.
 - **CI on every PR:** all of the above plus gitleaks.
 
 ## 11. Slice plan
@@ -167,7 +170,7 @@ Python 3.12, uv, ruff, mypy (strict), pytest and Hypothesis. `confluent-kafka`, 
 2. **Delivery faults:** sensor counters and syncs, duplicates, reordering, lateness, lost sensors; idempotent ingest; dead letters; truth file; checker for invariants 1, 2 and 6.
 3. **Completeness and adherence:** day statuses, dirty-day recompute, history, property tests; checker for 3 and 4.
 4. **Clocks and days:** drift, correction, daylight saving.
-5. **Archive and replay:** Parquet, rebuild and compare (invariant 5), a DuckDB report of when data arrived: delay from puff to arrival, and from day's end to `confirmed`.
+5. **Archive and replay (done):** Parquet, rebuild and compare (invariant 5), a DuckDB report of when data arrived: delay from puff to arrival, and from day's end to `confirmed`.
 6. **FHIR output:** export, load into HAPI beside the cohort.
 7. **Observability and README:** metrics, dashboard, one-command demo, the story of one patient-day changing as syncs arrive.
 
