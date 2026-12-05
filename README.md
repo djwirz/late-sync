@@ -2,7 +2,7 @@
 
 A Kafka pipeline for synthetic inhaler sensor data. A sensor on an inhaler records each puff and sends it only when a phone is nearby, so data arrives hours or weeks late, out of order, or twice. late-sync turns that into controller and rescue adherence data that says how sure it is: a day with no puffs counts as zero only once a later sync proves the sensor was quiet.
 
-**Status:** slice 3 of 7. Late, shuffled, doubled and missing records go in; each patient-day comes out as `confirmed`, `provisional` or `unknown`, and only a proven-complete day may say zero. A checker compares everything with what really happened (invariants 1 to 4 and 6). No clock drift, archive, FHIR or dashboard yet. Design: [docs/spec.md](docs/spec.md) and [docs/adr/](docs/adr/).
+**Status:** slice 4 of 7. Late, shuffled, doubled and missing records go in; each patient-day comes out as `confirmed`, `provisional` or `unknown`, and only a proven-complete day may say zero. A checker compares everything with what really happened (invariants 1 to 4 and 6). Sensor clocks drift and sometimes jump; puffs are placed on local days (including the 25-hour day) by correcting with the surrounding syncs, and a day touched by a jump is never confirmed. No archive, FHIR or dashboard yet. Not a medical device; the numbers give no clinical advice. Design: [docs/spec.md](docs/spec.md) and [docs/adr/](docs/adr/).
 
 ## Planned shape
 

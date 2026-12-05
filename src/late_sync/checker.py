@@ -6,14 +6,15 @@ so a mistake in the pipeline's day maths can't hide a matching mistake in the ch
 """
 
 import ast
+from bisect import bisect_left
 from collections import Counter
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from late_sync.config import TIMEZONE
+from late_sync.config import MARGIN_MINUTES, TIMEZONE
 from late_sync.truth import TruthPuff
 
 # Only these modules may touch the truth file. `cli` just dispatches to them.
@@ -30,6 +31,7 @@ class StoredDay:
     status: str
     puffs: int | None
     doses_taken: int | None
+    reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -88,7 +90,9 @@ def check(
 
     invented = stored_set - truth_by_key.keys()
     wrong_time = [
-        k for s, q, t in stored if (k := (s, q)) in truth_by_key and truth_by_key[k].time != t
+        k
+        for s, q, t in stored
+        if (k := (s, q)) in truth_by_key and truth_by_key[k].sensor_time != t
     ]
     inv2 = not (invented or wrong_time)
 
@@ -119,7 +123,7 @@ def check(
             f"rejected {dict(sorted(rejections.items()))}, "
             f"injected {dict(sorted(injected.items()))}",
         ),
-        *_check_days(puffs, days, sensors, replaced_confirmed),
+        *_check_days(puffs, days, sensors, replaced_confirmed, meta),
         Result("5", "Rebuildable", None, "not checked yet (slice 5)"),
         Result(
             "6",
@@ -136,6 +140,7 @@ def _check_days(
     days: list[StoredDay] | None,
     sensors: dict[str, tuple[str, str]] | None,
     replaced_confirmed: int,
+    meta: dict[str, Any],
 ) -> list[Result]:
     if days is None or sensors is None:
         return [Result("3, 4", "Day statuses", None, "not checked (no adherence data given)")]
@@ -145,14 +150,36 @@ def _check_days(
         patient, role = sensors[p.sensor_id]
         true_count[(patient, role, p.time.astimezone(tz).date())] += 1
 
+    # A puff within the margin of midnight may fall on either day (spec 5.4): a confirmed count
+    # must hold every puff clearly inside the day and no puff clearly outside it.
+    margin = timedelta(minutes=MARGIN_MINUTES)
+    true_times: dict[tuple[str, str], list[datetime]] = {}
+    for p in puffs:
+        true_times.setdefault(sensors[p.sensor_id], []).append(p.time)
+    for times in true_times.values():
+        times.sort()
+
+    def between(d: StoredDay, a: datetime, b: datetime) -> int:
+        times = true_times.get((d.patient_id, d.role), [])
+        return bisect_left(times, b) - bisect_left(times, a)
+
+    def window(d: StoredDay) -> tuple[datetime, datetime]:
+        start = datetime.combine(d.day, time(0), tzinfo=tz).astimezone(UTC)
+        end = datetime.combine(d.day + timedelta(days=1), time(0), tzinfo=tz).astimezone(UTC)
+        return start, end
+
+    def lowest(d: StoredDay) -> int:
+        a, b = window(d)
+        return between(d, a + margin, b - margin)
+
+    def highest(d: StoredDay) -> int:
+        a, b = window(d)
+        return between(d, a - margin, b + margin)
+
     confirmed = [d for d in days if d.status == "confirmed"]
-    wrong = [d for d in confirmed if d.puffs != true_count[(d.patient_id, d.role, d.day)]]
+    wrong = [d for d in confirmed if not lowest(d) <= (d.puffs or 0) <= highest(d)]
     over = [
-        d
-        for d in days
-        if d.status != "confirmed"
-        and d.puffs is not None
-        and d.puffs > true_count[(d.patient_id, d.role, d.day)]
+        d for d in days if d.status != "confirmed" and d.puffs is not None and d.puffs > highest(d)
     ]
     inv3 = not (wrong or over or replaced_confirmed)
 
@@ -166,14 +193,18 @@ def _check_days(
     unproven_but_active = sum(
         1 for key, n in true_count.items() if n > 0 and key not in confirmed_keys
     )
+    held = sum(1 for d in days if d.reason == "clock_anomaly")
+    resets = len(meta.get("clock_resets", []))
     return [
         Result(
             "3",
             "Never confidently wrong",
             inv3,
-            f"{len(confirmed)} confirmed days checked, {len(wrong)} with a wrong count, "
-            f"{len(over)} unconfirmed days over-reported, {replaced_confirmed} confirmed days "
-            f"changed later; {true_zero} confirmed days were true zeros",
+            f"{len(confirmed)} confirmed days checked (margin {MARGIN_MINUTES} min at midnight), "
+            f"{len(wrong)} with a wrong count, {len(over)} unconfirmed days over-reported, "
+            f"{replaced_confirmed} confirmed days changed later; {true_zero} confirmed days were "
+            f"true zeros; {held} days held back by clock anomalies ({resets} clock resets "
+            f"injected)",
         ),
         Result(
             "4",

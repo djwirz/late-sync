@@ -1,14 +1,14 @@
-"""Seeded simulator (spec 8): true puffs, then how they reach the pipeline.
+"""Seeded simulator (spec 8): true puffs, a sensor clock that drifts, and how records arrive.
 
 Every parameter below is INVENTED, not sourced from public material, except the regimens
-(puffs per dose, doses per day), which come from synthetic-cohort. No clock drift yet (slice 4):
-sensor time equals phone time.
+(puffs per dose, doses per day), which come from synthetic-cohort. The phone's clock is taken as
+true; only the sensor's clock is wrong.
 """
 
 import random
 from bisect import bisect_right
 from collections.abc import Iterator
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
 from importlib.metadata import version
 from pathlib import Path
@@ -16,7 +16,8 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from late_sync import truth
-from late_sync.config import PERIOD_END, PERIOD_START, TIMEZONE
+from late_sync.completeness import day_window
+from late_sync.config import PERIOD_END, PERIOD_START, SETTLE_DAYS, TIMEZONE
 from late_sync.enrol import Sensor
 from late_sync.records import Actuation, Sync
 from late_sync.truth import TruthPuff
@@ -25,42 +26,16 @@ from late_sync.truth import TruthPuff
 CONTROLLER_DOSE_TIMES = (time(8, 0), time(20, 0))
 # invented: seconds between puffs inside one dose
 PUFF_GAP_SECONDS = 30
-# invented: chance a patient uses rescue on a given day, and the hours it happens in
+# invented: chance a patient uses rescue on a given day, and the 16 hours after 07:00 it falls in
 RESCUE_DAY_CHANCE = 0.12
-RESCUE_HOURS = (7, 22)
-
-
-def _days(start: date, end: date) -> Iterator[date]:
-    d = start
-    while d <= end:
-        yield d
-        d += timedelta(days=1)
-
-
-def true_puff_times(
-    sensor: Sensor, seed: int, start: date = PERIOD_START, end: date = PERIOD_END
-) -> list[datetime]:
-    """Every true puff time (UTC) for one sensor, sorted. Same inputs, same output."""
-    rng = random.Random(f"{seed}|{sensor.sensor_id}")  # noqa: S311 (a simulation, not security)
-    tz = ZoneInfo(TIMEZONE)
-    times: list[datetime] = []
-    for day in _days(start, end):
-        if sensor.role == "controller":
-            for t in CONTROLLER_DOSE_TIMES[: sensor.doses_per_day or 0]:
-                dose_start = datetime.combine(day, t, tzinfo=tz)
-                for n in range(sensor.puffs_per_dose):
-                    times.append(dose_start + timedelta(seconds=n * PUFF_GAP_SECONDS))
-        elif rng.random() < RESCUE_DAY_CHANCE:
-            hour = rng.randint(*RESCUE_HOURS)
-            use_start = datetime.combine(day, time(hour, rng.randint(0, 59)), tzinfo=tz)
-            for n in range(sensor.puffs_per_dose):
-                times.append(use_start + timedelta(seconds=n * PUFF_GAP_SECONDS))
-    return sorted(t.astimezone(UTC) for t in times)
+RESCUE_WINDOW_START_HOURS = 7
+RESCUE_WINDOW_HOURS = 16
+WEEK = 7 * 86400
 
 
 @dataclass(frozen=True)
 class Settings:
-    """Delivery behaviour. All values invented."""
+    """Delivery and clock behaviour. All values invented."""
 
     near_chance: tuple[float, float] = (0.5, 0.95)  # per patient: chance the phone is near on a day
     sync_hours: tuple[int, int] = (6, 23)  # local hour a sync happens
@@ -73,10 +48,19 @@ class Settings:
     malformed: int = 3  # bad records injected (counts, not chances)
     unknown_sensor: int = 3
     conflicting: int = 3  # same (sensor_id, seq) as a real puff, a different time
+    # The sensor's clock, loosely like a cheap quartz clock (no sourced figures):
+    clock_offset_s: float = 120.0  # starts wrong by up to this many seconds, either way
+    drift_ppm: float = 100.0  # runs fast or slow by up to this much
+    wobble_ppm: float = 30.0  # and the rate changes by up to this much each week
+    reset_chance: float = 0.10  # chance a sensor's clock jumps once (1 hour to 40 days)
+    # Stress uses of rescue, on purpose: one near a local midnight, and two in the repeated hour
+    # when daylight saving ends (2026-11-01 is 25 hours long).
+    edge_uses: bool = True
+    settle_days: int = SETTLE_DAYS  # syncs go on this long after the period
 
     @classmethod
     def clean(cls) -> "Settings":
-        """Every puff arrives once, in order, the day it happened."""
+        """Every puff arrives once, in order, the day it happened, on a perfect clock."""
         return cls(
             near_chance=(1.0, 1.0),
             sync_hours=(23, 23),
@@ -88,7 +72,105 @@ class Settings:
             malformed=0,
             unknown_sensor=0,
             conflicting=0,
+            clock_offset_s=0.0,
+            drift_ppm=0.0,
+            wobble_ppm=0.0,
+            reset_chance=0.0,
+            edge_uses=False,
+            settle_days=0,
         )
+
+
+def _days(start: date, end: date) -> Iterator[date]:
+    d = start
+    while d <= end:
+        yield d
+        d += timedelta(days=1)
+
+
+def _cluster(first: datetime, n: int) -> list[datetime]:
+    return [first + timedelta(seconds=i * PUFF_GAP_SECONDS) for i in range(n)]
+
+
+def true_puff_times(
+    sensor: Sensor,
+    seed: int,
+    settings: Settings | None = None,
+    start: date = PERIOD_START,
+    end: date = PERIOD_END,
+) -> list[datetime]:
+    """Every true puff time (UTC) for one sensor, sorted. Same inputs, same output."""
+    settings = settings or Settings()
+    rng = random.Random(f"{seed}|{sensor.sensor_id}")  # noqa: S311 (a simulation, not security)
+    tz = ZoneInfo(TIMEZONE)
+    times: list[datetime] = []
+    days = list(_days(start, end))
+    for day in days:
+        if sensor.role == "controller":
+            for t in CONTROLLER_DOSE_TIMES[: sensor.doses_per_day or 0]:
+                times += _cluster(datetime.combine(day, t, tzinfo=tz), sensor.puffs_per_dose)
+        elif rng.random() < RESCUE_DAY_CHANCE:
+            # drawn as a UTC instant inside the local day, so the repeated hour is unambiguous
+            first = day_window(day)[0] + timedelta(
+                hours=RESCUE_WINDOW_START_HOURS, seconds=rng.uniform(0, RESCUE_WINDOW_HOURS * 3600)
+            )
+            times += _cluster(first, sensor.puffs_per_dose)
+    if sensor.role == "rescue" and settings.edge_uses:
+        edge = random.Random(f"{seed}|{sensor.sensor_id}|edge")  # noqa: S311
+        midnight = day_window(edge.choice(days[1:]))[0]
+        times += _cluster(
+            midnight + timedelta(seconds=edge.uniform(-300, 300)), sensor.puffs_per_dose
+        )
+        for day in days:
+            first_moment, last_moment = day_window(day)
+            if last_moment - first_moment > timedelta(hours=24):  # the day the clocks go back
+                for hours in (1.5, 2.5):
+                    jitter = timedelta(seconds=edge.uniform(-600, 600))
+                    times += _cluster(
+                        first_moment + timedelta(hours=hours) + jitter, sensor.puffs_per_dose
+                    )
+    return sorted(t.astimezone(UTC) for t in times)
+
+
+@dataclass(frozen=True)
+class Clock:
+    """A sensor's clock: sensor time = true time + `offset(t)`."""
+
+    origin: datetime
+    offset0: float  # seconds
+    rates: tuple[float, ...]  # drift in ppm, one per week
+    resets: tuple[tuple[datetime, float], ...] = ()  # (true time, jump in seconds)
+
+    def offset(self, t: datetime) -> float:
+        elapsed = max((t - self.origin).total_seconds(), 0.0)
+        whole = int(elapsed // WEEK)
+        total = self.offset0
+        for k in range(min(whole, len(self.rates))):
+            total += self.rates[k] * 1e-6 * WEEK
+        rate = self.rates[min(whole, len(self.rates) - 1)]
+        total += rate * 1e-6 * (elapsed - min(whole, len(self.rates)) * WEEK)
+        return total + sum(jump for at, jump in self.resets if at <= t)
+
+    def sensor_time(self, t: datetime) -> datetime:
+        return t + timedelta(seconds=self.offset(t))
+
+
+def make_clock(seed: int, sensor_id: str, settings: Settings) -> Clock:
+    rng = random.Random(f"{seed}|{sensor_id}|clock")  # noqa: S311
+    origin = day_window(PERIOD_START)[0]
+    base = rng.uniform(-settings.drift_ppm, settings.drift_ppm)
+    weeks = (PERIOD_END - PERIOD_START).days // 7 + 2 + settings.settle_days // 7
+    rates = tuple(
+        base + rng.uniform(-settings.wobble_ppm, settings.wobble_ppm) for _ in range(weeks)
+    )
+    resets: tuple[tuple[datetime, float], ...] = ()
+    if rng.random() < settings.reset_chance:
+        at = origin + timedelta(seconds=rng.uniform(0, (PERIOD_END - PERIOD_START).days * 86400))
+        jump = rng.choice((-1, 1)) * rng.uniform(3600, 40 * 86400)
+        resets = ((at, jump),)
+    return Clock(
+        origin, rng.uniform(-settings.clock_offset_s, settings.clock_offset_s), rates, resets
+    )
 
 
 @dataclass(frozen=True)
@@ -105,6 +187,7 @@ class Run:
     deliveries: list[Delivery]
     truth: list[TruthPuff]
     injected: dict[str, int]
+    clock_resets: list[dict[str, Any]] = field(default_factory=list)
 
 
 def _sensor_delivery(
@@ -113,18 +196,21 @@ def _sensor_delivery(
     settings: Settings,
     near: float,
     gap_days: set[date],
-) -> tuple[list[Delivery], list[TruthPuff]]:
+) -> tuple[list[Delivery], list[TruthPuff], Clock]:
     rng = random.Random(f"{seed}|{sensor.sensor_id}|delivery")  # noqa: S311
     tz = ZoneInfo(TIMEZONE)
-    puffs = true_puff_times(sensor, seed)
+    clock = make_clock(seed, sensor.sensor_id, settings)
+    puffs = true_puff_times(sensor, seed, settings)
+    sensor_times = [clock.sensor_time(t) for t in puffs]
     sent = [0] * (len(puffs) + 1)  # times each seq was sent, 1-based
     days = list(_days(PERIOD_START, PERIOD_END))
+    sync_days = days + [PERIOD_END + timedelta(days=k) for k in range(1, settings.settle_days + 1)]
     stop_day = rng.choice(days) if rng.random() < settings.lost_sensor_chance else None
     out: list[Delivery] = []
     cursor = 0  # last_seq of the previous sync
     carried: list[int] = []  # covered by a sync but held back
     n_syncs = 0
-    for day in days:
+    for day in sync_days:
         if day in gap_days or (stop_day is not None and day >= stop_day):
             continue
         if rng.random() >= near:
@@ -140,7 +226,7 @@ def _sensor_delivery(
         cursor = last_seq
         n_syncs += 1
         batch: list[Actuation | Sync] = [
-            Actuation(sensor_id=sensor.sensor_id, seq=q, sensor_time=puffs[q - 1])
+            Actuation(sensor_id=sensor.sensor_id, seq=q, sensor_time=sensor_times[q - 1])
             for q in delivered
         ]
         batch.append(
@@ -148,7 +234,7 @@ def _sensor_delivery(
                 sensor_id=sensor.sensor_id,
                 sync_id=f"{sensor.sensor_id}-{n_syncs}",
                 last_seq=last_seq,
-                sensor_time_at_sync=phone_time,
+                sensor_time_at_sync=clock.sensor_time(phone_time),
                 phone_time=phone_time,
             )
         )
@@ -164,8 +250,11 @@ def _sensor_delivery(
                 )
                 if isinstance(rec, Actuation):
                     sent[rec.seq] += 1
-    rows = [TruthPuff(sensor.sensor_id, q, puffs[q - 1], sent[q]) for q in range(1, len(puffs) + 1)]
-    return out, rows
+    rows = [
+        TruthPuff(sensor.sensor_id, q, puffs[q - 1], sensor_times[q - 1], sent[q])
+        for q in range(1, len(puffs) + 1)
+    ]
+    return out, rows, clock
 
 
 def plan_run(seed: int, sensors: list[Sensor], settings: Settings | None = None) -> Run:
@@ -188,15 +277,20 @@ def plan_run(seed: int, sensors: list[Sensor], settings: Settings | None = None)
 
     deliveries: list[Delivery] = []
     truth_rows: list[TruthPuff] = []
+    resets: list[dict[str, Any]] = []
     for sensor in sensors:
         near, gaps = patient_rng[sensor.patient_id]
-        d, t = _sensor_delivery(sensor, seed, settings, near, gaps)
+        d, t, clock = _sensor_delivery(sensor, seed, settings, near, gaps)
         deliveries += d
         truth_rows += t
+        resets += [
+            {"sensor_id": sensor.sensor_id, "at": at.isoformat(), "jump_seconds": round(jump)}
+            for at, jump in clock.resets
+        ]
 
     bad, injected = _bad_records(seed, sensors, settings, deliveries, truth_rows)
     deliveries = sorted(deliveries + bad, key=lambda d: d.arrival)
-    return Run(seed, settings, deliveries, truth_rows, injected)
+    return Run(seed, settings, deliveries, truth_rows, injected, resets)
 
 
 def _bad_records(
@@ -237,7 +331,9 @@ def _bad_records(
     for key in rng.sample(sorted(real), min(settings.conflicting, len(real))):
         t = real[key]
         at = first_arrival[key] + timedelta(hours=1)
-        rec = Actuation(sensor_id=key[0], seq=key[1], sensor_time=t.time + timedelta(minutes=5))
+        rec = Actuation(
+            sensor_id=key[0], seq=key[1], sensor_time=t.sensor_time + timedelta(minutes=5)
+        )
         bad.append(Delivery(at, key[0], rec.to_json()))
         conflicting += 1
     injected = {
@@ -259,6 +355,7 @@ def save_truth(run: Run, out_dir: Path) -> None:
         "puffs": len(run.truth),
         "puffs_delivered": sum(t.delivered for t in run.truth),
         "records_sent": len(run.deliveries),
+        "clock_resets": run.clock_resets,
     }
     truth.write(out_dir, run.truth, meta)
 

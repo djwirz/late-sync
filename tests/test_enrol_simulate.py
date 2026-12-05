@@ -30,4 +30,19 @@ def test_clean_run_sends_every_puff_once() -> None:
     run = plan_run(1, sensors(), Settings.clean())
     assert all(t.times_sent == 1 for t in run.truth)
     assert sum(run.injected.values()) == 0
-    assert len(run.truth) == 5186
+    assert len(run.truth) == sum(len(true_puff_times(s, 1, Settings.clean())) for s in sensors())
+    assert all(t.sensor_time == t.time for t in run.truth)  # a perfect clock
+
+
+def test_edge_uses_put_rescue_puffs_at_midnight_and_in_the_repeated_hour() -> None:
+    from datetime import UTC, datetime, timedelta
+
+    rescue = next(s for s in sensors() if s.role == "rescue")
+    with_edges = true_puff_times(rescue, 1, Settings())
+    without = true_puff_times(rescue, 1, Settings(edge_uses=False))
+    extra = [t for t in with_edges if t not in without]
+    assert len(extra) >= 3 * rescue.puffs_per_dose
+    # two pass through the repeated hour: 01:00-02:00 EDT is 05:00-06:00Z, then 01:00-02:00 EST
+    fall_back = datetime(2026, 11, 1, 6, tzinfo=UTC)
+    assert any(timedelta(0) < fall_back - t <= timedelta(hours=1) for t in extra)
+    assert any(timedelta(0) <= t - fall_back <= timedelta(hours=1) for t in extra)
