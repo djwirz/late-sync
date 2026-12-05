@@ -44,8 +44,7 @@ def count_actuations(conn: psycopg.Connection) -> int:
 def reset(conn: psycopg.Connection) -> None:
     """Empty everything the pipeline wrote; keeps the sensors."""
     conn.execute(
-        "TRUNCATE actuations, syncs, rejections, dirty_days, role_state,"
-        " adherence_days, adherence_history"
+        "TRUNCATE actuations, syncs, rejections, dirty_days, adherence_days, adherence_history"
     )
     conn.commit()
 
@@ -67,11 +66,11 @@ def sensor_roles(conn: psycopg.Connection) -> dict[str, tuple[str, str]]:
 
 def stored_days(
     conn: psycopg.Connection,
-) -> list[tuple[str, str, date, str, int | None, int | None]]:
+) -> list[tuple[str, str, date, str, int | None, int | None, str | None]]:
     rows = conn.execute(
-        "SELECT patient_id, role, day, status, puffs, doses_taken FROM adherence_days"
+        "SELECT patient_id, role, day, status, puffs, doses_taken, reason FROM adherence_days"
     ).fetchall()
-    return [(r[0], r[1], r[2], r[3], r[4], r[5]) for r in rows]
+    return [(r[0], r[1], r[2], r[3], r[4], r[5], r[6]) for r in rows]
 
 
 def replaced_confirmed_count(conn: psycopg.Connection) -> int:

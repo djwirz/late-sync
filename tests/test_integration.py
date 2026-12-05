@@ -87,6 +87,22 @@ def test_faulty_run_passes_the_checker_and_dead_letters_arrive(stack: None, tmp_
     assert dict(stats.rejected) == run.injected
     assert _dead_letters() == Counter(run.injected)
 
+    # The clock work was really exercised, not just allowed for.
+    assert run.clock_resets  # some sensor clocks jumped
+    with db.connect() as conn:
+        held = conn.execute(
+            "SELECT count(*) FROM adherence_days WHERE reason = 'clock_anomaly'"
+        ).fetchone()
+        assert held is not None
+        assert held[0] > 0  # and the days they touch were held back, not confirmed
+        fall_back = conn.execute(
+            "SELECT count(*), coalesce(sum(puffs), 0) FROM adherence_days"
+            " WHERE day = '2026-11-01' AND status = 'confirmed' AND role = 'rescue'"
+        ).fetchone()
+        assert fall_back is not None
+        assert fall_back[0] > 0  # the 25-hour day was confirmed for some patients
+        assert fall_back[1] >= 2  # with puffs from both passes through the repeated hour
+
     # The checker has teeth: a confirmed day made wrong, or an unproven zero, is caught.
     with db.connect() as conn:
         key = conn.execute(

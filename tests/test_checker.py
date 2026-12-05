@@ -7,9 +7,9 @@ from late_sync.truth import TruthPuff
 
 T0 = datetime(2026, 11, 1, 12, tzinfo=UTC)
 PUFFS = [
-    TruthPuff("a", 1, T0, 1),
-    TruthPuff("a", 2, T0 + timedelta(hours=1), 2),  # sent twice
-    TruthPuff("a", 3, T0 + timedelta(hours=2), 0),  # never arrived
+    TruthPuff("a", 1, T0, T0, 1),
+    TruthPuff("a", 2, T0 + timedelta(hours=1), T0 + timedelta(hours=1), 2),  # sent twice
+    TruthPuff("a", 3, T0 + timedelta(hours=2), T0 + timedelta(hours=2), 0),  # never arrived
 ]
 GOOD = [("a", 1, T0), ("a", 2, T0 + timedelta(hours=1))]
 META = {"injected": {"malformed": 1}}
@@ -53,6 +53,15 @@ def test_a_wrong_time_breaks_invariant_2() -> None:
     assert _by_invariant(wrong)["2"] is False
 
 
+def test_invariant_2_compares_the_raw_sensor_time_not_the_true_time() -> None:
+    drifted = [TruthPuff("a", 1, T0, T0 + timedelta(minutes=3), 1)]
+    stored = [("a", 1, T0 + timedelta(minutes=3))]  # what the sensor said, as stored
+    res = check(drifted, {"injected": {}}, stored, Counter(), [])
+    assert {r.invariant: r.ok for r in res}["2"] is True
+    res = check(drifted, {"injected": {}}, [("a", 1, T0)], Counter(), [])
+    assert {r.invariant: r.ok for r in res}["2"] is False
+
+
 def test_wrong_dead_letter_counts_are_reported() -> None:
     assert _by_invariant(GOOD, Counter())["-"] is False
     assert _by_invariant(GOOD, Counter(malformed=1, unknown_sensor=1))["-"] is False
@@ -82,8 +91,12 @@ def test_invariant_6_scan_catches_a_pipeline_module_that_reads_truth(tmp_path: P
 DAY = date(2026, 11, 1)
 SENSORS = {"a": ("p1", "rescue")}
 DAY_PUFFS = [
-    TruthPuff("a", 1, datetime(2026, 11, 1, 15, tzinfo=UTC), 1),
-    TruthPuff("a", 2, datetime(2026, 11, 1, 16, tzinfo=UTC), 0),  # true, but never arrived
+    TruthPuff(
+        "a", 1, datetime(2026, 11, 1, 15, tzinfo=UTC), datetime(2026, 11, 1, 15, tzinfo=UTC), 1
+    ),
+    TruthPuff(
+        "a", 2, datetime(2026, 11, 1, 16, tzinfo=UTC), datetime(2026, 11, 1, 16, tzinfo=UTC), 0
+    ),  # true, but never arrived
 ]
 
 
@@ -143,3 +156,38 @@ def test_a_provisional_lower_bound_is_fine() -> None:
 def test_day_checks_are_not_run_without_adherence_data() -> None:
     results = check(PUFFS, META, GOOD, Counter(malformed=1), [])
     assert {r.invariant: r.ok for r in results}["3, 4"] is None
+
+
+def test_a_puff_within_the_margin_of_midnight_may_fall_on_either_day() -> None:
+    # 00:05 local on 2026-11-02 is 05:05Z; a true puff 5 minutes after midnight may be counted
+    # on the day before (clock error) or on its own day: both are accepted, a third is not.
+    midnight = datetime(2026, 11, 2, 5, 0, tzinfo=UTC)
+    t = midnight + timedelta(minutes=5)
+    puffs = [TruthPuff("a", 1, t, t, 1)]
+    stored = [("a", 1, t)]
+
+    def run(day: date, n: int) -> bool | None:
+        res = check(
+            puffs, {"injected": {}}, stored, Counter(), [],
+            days=[StoredDay("p1", "rescue", day, "confirmed", n, None)],
+            sensors=SENSORS,
+        )  # fmt: skip
+        return {r.invariant: r.ok for r in res}["3"]
+
+    assert run(date(2026, 11, 2), 1) is True  # its own day
+    assert run(date(2026, 11, 1), 1) is True  # the day before: within the margin
+    assert run(date(2026, 11, 1), 0) is True  # and not counting it there is fine too
+    assert run(date(2026, 11, 2), 0) is True  # either way
+    assert run(date(2026, 11, 1), 2) is False  # more than could be there
+    assert run(date(2026, 10, 30), 1) is False  # two days off is never fine
+
+
+def test_a_clearly_inside_puff_must_be_counted() -> None:
+    noon = datetime(2026, 11, 2, 17, tzinfo=UTC)
+    puffs = [TruthPuff("a", 1, noon, noon, 1)]
+    res = check(
+        puffs, {"injected": {}}, [("a", 1, noon)], Counter(), [],
+        days=[StoredDay("p1", "rescue", date(2026, 11, 2), "confirmed", 0, None)],
+        sensors=SENSORS,
+    )  # fmt: skip
+    assert {r.invariant: r.ok for r in res}["3"] is False

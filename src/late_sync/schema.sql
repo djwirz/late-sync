@@ -52,13 +52,9 @@ CREATE TABLE IF NOT EXISTS dirty_days (
     PRIMARY KEY (patient_id, role, day)
 );
 
--- What the worker last found complete for a role, so it knows which days a new sync can change.
-CREATE TABLE IF NOT EXISTS role_state (
-    patient_id       text NOT NULL,
-    role             text NOT NULL,
-    complete_through timestamptz,
-    PRIMARY KEY (patient_id, role)
-);
+-- Replaced in slice 4: a clock correction can move puffs between any days, so the worker
+-- recomputes a whole role and keeps no per-role state.
+DROP TABLE IF EXISTS role_state;
 
 -- A missing row means the day is unknown. `puffs` is NULL when no number may be reported: zero
 -- is only stored on a confirmed day (invariant 4). On a provisional day it is "at least".
@@ -89,3 +85,7 @@ CREATE TABLE IF NOT EXISTS adherence_history (
     replaced_confirmed boolean NOT NULL,
     recorded_at        timestamptz NOT NULL DEFAULT now()
 );
+
+-- Slice 4: why a day that is otherwise complete is not confirmed (NULL, or 'clock_anomaly').
+ALTER TABLE adherence_days ADD COLUMN IF NOT EXISTS reason text;
+ALTER TABLE adherence_history ADD COLUMN IF NOT EXISTS reason text;

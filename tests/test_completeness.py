@@ -20,6 +20,42 @@ NOON = datetime(2026, 10, 10, 16, tzinfo=UTC)  # noon in New York (EDT)
 START, END = day_window(D)
 
 
+def test_daylight_saving_days_are_23_and_25_hours_long() -> None:
+    spring = day_window(date(2026, 3, 8))  # clocks go forward
+    fall = day_window(date(2026, 11, 1))  # clocks go back
+    assert spring[1] - spring[0] == timedelta(hours=23)
+    assert fall[1] - fall[0] == timedelta(hours=25)
+    # the repeated hour: 01:30 happens twice on 2026-11-01, an hour apart, both on that day
+    first, second = (
+        datetime(2026, 11, 1, 5, 30, tzinfo=UTC),
+        datetime(2026, 11, 1, 6, 30, tzinfo=UTC),
+    )
+    assert local_day(first) == local_day(second) == date(2026, 11, 1)
+    assert local_day(datetime(2026, 11, 2, 4, 59, tzinfo=UTC)) == date(2026, 11, 1)
+    assert local_day(datetime(2026, 11, 2, 5, 0, tzinfo=UTC)) == date(2026, 11, 2)
+
+
+def test_both_passes_through_the_repeated_hour_count_on_the_long_day() -> None:
+    day = date(2026, 11, 1)
+    end = day_window(day)[1]
+    puffs = [datetime(2026, 11, 1, 5, 30, tzinfo=UTC), datetime(2026, 11, 1, 6, 30, tzinfo=UTC)]
+    r = day_result(day, end, puffs, [end], RESCUE)
+    assert (r.status, r.puffs) == ("confirmed", 2)
+    assert end - timedelta(seconds=1) < end  # and a sync at 23:59 EST does not confirm it
+    late = day_result(day, end - timedelta(minutes=1), puffs, [end], RESCUE)
+    assert late.status == "provisional"
+
+
+def test_a_clock_jump_window_stops_a_complete_day_being_confirmed() -> None:
+    window = (START - timedelta(hours=2), START + timedelta(hours=2))
+    r = day_result(D, END, [NOON], [END], RESCUE, [window])
+    assert (r.status, r.puffs, r.reason) == ("provisional", 1, "clock_anomaly")
+    quiet = day_result(D, END, [], [NOON], RESCUE, [window])
+    assert (quiet.status, quiet.puffs) == ("provisional", None)  # still no zero
+    elsewhere = day_result(D, END, [NOON], [END], RESCUE, [(END, END + timedelta(days=1))])
+    assert elsewhere.status == "confirmed"
+
+
 def test_day_window_is_local() -> None:
     assert datetime(2026, 10, 10, 4, tzinfo=UTC) == START
     assert timedelta(hours=24) == END - START
