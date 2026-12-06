@@ -34,6 +34,7 @@ class StoredDay:
     puffs: int | None
     doses_taken: int | None
     reason: str | None = None
+    doses_scheduled: int | None = None
 
 
 @dataclass(frozen=True)
@@ -210,6 +211,17 @@ def _check_days(
     unproven_but_active = sum(
         1 for key, n in true_count.items() if n > 0 and key not in confirmed_keys
     )
+    # Controller days with fewer doses than scheduled: their counts are held to the same exact
+    # bounds as every other confirmed day (doses are worked out from puffs).
+    short = [
+        d
+        for d in confirmed
+        if d.role == "controller"
+        and d.doses_scheduled is not None
+        and (d.doses_taken or 0) < d.doses_scheduled
+    ]
+    missed_all = sum(1 for d in short if not d.doses_taken)
+    doses = meta.get("controller_doses", {})
     held = sum(1 for d in days if d.reason == "clock_anomaly")
     resets = len(meta.get("clock_resets", []))
     return [
@@ -220,8 +232,10 @@ def _check_days(
             f"{len(confirmed)} confirmed days checked (margin {MARGIN_MINUTES} min at midnight), "
             f"{len(wrong)} with a wrong count, {len(over)} unconfirmed days over-reported, "
             f"{replaced_confirmed} confirmed days changed later; {true_zero} confirmed days were "
-            f"true zeros; {held} days held back by clock anomalies ({resets} clock resets "
-            f"injected)",
+            f"true zeros; {len(short)} confirmed controller days below the schedule ({missed_all} "
+            f"with no dose; the run missed {doses.get('scheduled', 0) - doses.get('taken', 0)} of "
+            f"{doses.get('scheduled', 0)} scheduled doses); {held} days held back by clock "
+            f"anomalies ({resets} clock resets injected)",
         ),
         Result(
             "4",

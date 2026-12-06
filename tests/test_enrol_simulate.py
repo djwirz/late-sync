@@ -18,12 +18,44 @@ def test_true_puffs_same_seed_same_other_seed_differs() -> None:
     assert true_puff_times(rescue, 1) != true_puff_times(rescue, 2)
 
 
-def test_controller_takes_every_scheduled_puff() -> None:
+def test_clean_controller_takes_every_scheduled_puff() -> None:
     c = next(s for s in sensors() if s.role == "controller")
     days = (date(2026, 11, 1) - date(2026, 8, 3)).days + 1
     assert days == 91
     assert c.doses_per_day is not None
-    assert len(true_puff_times(c, 1)) == days * c.doses_per_day * c.puffs_per_dose
+    full = days * c.doses_per_day * c.puffs_per_dose
+    assert len(true_puff_times(c, 1, Settings.clean())) == full
+
+
+def test_controllers_miss_doses_some_a_few_some_many() -> None:
+    controllers = [s for s in sensors() if s.role == "controller"]
+    full = 91 * 2
+    shares = []
+    for c in controllers:
+        assert c.doses_per_day == 2
+        n = len(true_puff_times(c, 1)) / c.puffs_per_dose
+        assert n <= full
+        shares.append(n / full)
+    assert min(shares) < 0.8  # somebody misses a lot
+    assert max(shares) > 0.9  # somebody takes nearly every dose
+    assert 0.6 < sum(shares) / len(shares) < 0.97  # visibly below 100% overall
+    assert shares == [
+        len(true_puff_times(c, 1)) / c.puffs_per_dose / full for c in controllers
+    ]  # same seed, same doses
+
+
+def test_missed_doses_do_not_move_rescue_puffs() -> None:
+    rescue = next(s for s in sensors() if s.role == "rescue")
+    assert true_puff_times(rescue, 1, Settings()) == true_puff_times(
+        rescue, 1, Settings(controller_steady_share=1.0, spell_chance_per_day=0.0)
+    )
+
+
+def test_run_json_counts_scheduled_and_taken_doses() -> None:
+    run = plan_run(1, sensors())
+    d = run.controller_doses
+    assert d["scheduled"] == 20 * 91 * 2
+    assert 0 < d["taken"] < d["scheduled"]
 
 
 def test_clean_run_sends_every_puff_once() -> None:
