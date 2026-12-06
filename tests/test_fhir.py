@@ -103,6 +103,16 @@ def test_a_device_labels_the_regimen_as_assigned() -> None:
     assert "assigned by the synthetic cohort" in dev["note"][0]["text"]
 
 
+def test_a_device_carries_the_last_sync_and_says_nothing_when_there_was_none() -> None:
+    synced = datetime(2026, 9, 3, 14, 5, tzinfo=UTC)
+    s = fhir.ExportSensor("sen-abc", PATIENT, "rescue", "1", "x", 1, None, synced)
+    assert fhir.device(s)["extension"] == [
+        {"url": fhir.LAST_SYNC_URL, "valueDateTime": "2026-09-03T14:05:00+00:00"}
+    ]
+    never = fhir.ExportSensor("sen-abc", PATIENT, "rescue", "1", "x", 1, None)
+    assert "extension" not in fhir.device(never)  # never a guess
+
+
 def test_a_bundle_is_puts_with_devices_first() -> None:
     s = fhir.ExportSensor("sen-abc", PATIENT, "rescue", "1", "x", 1, None)
     bundle = fhir.patient_bundle([s], [day("unknown")])
