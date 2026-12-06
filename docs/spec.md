@@ -48,7 +48,7 @@ It shows Kafka consumers that are safe under redelivery, event time against arri
 | archiver | Its own consumer group. Writes every record, duplicates and bad records included, as received to Parquet, with the simulated arrival time from the `received-at` header (ADR 0010). Never parses. |
 | replay | Rebuilds the tables from the archive into a scratch schema with the ingest code and the worker, then compares them with the live ones (invariant 5). |
 | report | DuckDB over the archive and the replay: delay from puff to arrival, and from a day's end to `confirmed`. |
-| FHIR export | Turns adherence days into FHIR R4 resources. |
+| FHIR export | Turns adherence days into FHIR R4 resources, one transaction bundle per patient, and loads them into HAPI beside the cohort (ADR 0011). `fhir check` asks HAPI for counts by status and for any zero that is not `final`. |
 | checker | Compares stored results with the truth file and reports each invariant. |
 
 ## 5. Data
@@ -117,9 +117,9 @@ FHIR R4 `Observation` resources per patient, day and role, with a `Device` per s
 | `provisional` | `status: preliminary` |
 | `confirmed` | `status: final` |
 | changed after `final` | `status: amended` |
-| `unknown` | none (open, §12) |
+| `unknown` | `registered`, with `dataAbsentReason: temp-unknown` and no value (ADR 0011) |
 
-Ids are derived from patient, day and role, so re-exporting updates rather than duplicates. Codes for puff counts are a local code system unless a suitable standard code is verified. The assigned inhaler regimen is exported too, labelled as assigned, because the bundles don't hold it.
+A number is exported only where one may be given (invariant 4): exact on `final`, zero included; "at least" (`comparator >=`) on a `preliminary` day that saw puffs; none otherwise. Ids are derived from patient, role and day, so re-exporting updates rather than duplicates. Codes for puff counts are a local code system (a LOINC search on 2026-12-06 found no daily puff-count code). Each Observation says it is synthetic and not a medical device. The cohort is loaded for the 20 patients with inhalers as PUTs that keep its own ids (ADR 0011). The assigned inhaler regimen is exported too, labelled as assigned, because the bundles don't hold it.
 
 Respiratory view can't get this from the SMART Health IT launcher's hosted patients, which are a different population. It would launch against a server holding the cohort plus these resources. How a SMART launch is put in front of HAPI is Respiratory view's problem, and should be checked when it is planned.
 
@@ -153,7 +153,7 @@ Since slice 2 it models phone syncs (a patient's phone is near with some chance 
 
 ## 9. Stack
 
-Python 3.12, uv, ruff, mypy (strict), pytest and Hypothesis. `confluent-kafka`, `psycopg`, pydantic, PyArrow, DuckDB, `prometheus-client`. Apache Kafka (KRaft), Postgres, HAPI FHIR, Prometheus and Grafana in Docker Compose. Versions checked on 2026-12-03 against PyPI and Docker Hub (slice 1): confluent-kafka 2.16.2, psycopg 3.3.9, pydantic 2.14.4, pytest 9.2.0, Hypothesis 6.170.27 (checked again when slice 3 first used it), ruff 0.17.6, mypy 2.4.1, uv 0.13.9, `apache/kafka:4.4.0`, `postgres:18.7`. PyArrow 26.0.1 and DuckDB 2.0.1 were checked on 2026-12-05 (slice 5). `prometheus-client`, HAPI, Prometheus and Grafana are checked in the slice that first uses them. Python is `==3.12.*` because synthetic-cohort requires it.
+Python 3.12, uv, ruff, mypy (strict), pytest and Hypothesis. `confluent-kafka`, `psycopg`, pydantic, PyArrow, DuckDB, `prometheus-client`. Apache Kafka (KRaft), Postgres, HAPI FHIR, Prometheus and Grafana in Docker Compose. Versions checked on 2026-12-03 against PyPI and Docker Hub (slice 1): confluent-kafka 2.16.2, psycopg 3.3.9, pydantic 2.14.4, pytest 9.2.0, Hypothesis 6.170.27 (checked again when slice 3 first used it), ruff 0.17.6, mypy 2.4.1, uv 0.13.9, `apache/kafka:4.4.0`, `postgres:18.7`. PyArrow 26.0.1 and DuckDB 2.0.1 were checked on 2026-12-05 (slice 5). httpx 0.29.0 and HAPI `hapiproject/hapi:v9.0.0-1` were checked on 2026-12-06 (slice 6). `prometheus-client`, Prometheus and Grafana are checked in the slice that first uses them. Python is `==3.12.*` because synthetic-cohort requires it.
 
 ## 10. Testing and CI
 
@@ -171,20 +171,20 @@ Python 3.12, uv, ruff, mypy (strict), pytest and Hypothesis. `confluent-kafka`, 
 3. **Completeness and adherence:** day statuses, dirty-day recompute, history, property tests; checker for 3 and 4.
 4. **Clocks and days:** drift, correction, daylight saving.
 5. **Archive and replay (done):** Parquet, rebuild and compare (invariant 5), a DuckDB report of when data arrived: delay from puff to arrival, and from day's end to `confirmed`.
-6. **FHIR output:** export, load into HAPI beside the cohort.
+6. **FHIR output (done):** export, load into HAPI beside the cohort.
 7. **Observability and README:** metrics, dashboard, one-command demo, the story of one patient-day changing as syncs arrive.
 
 ## 12. Open questions
 
 | # | Question | Leaning | By |
 |---|---|---|---|
-| 1 | How are partial days and `unknown` days exported to FHIR? An absent Observation, or one with `dataAbsentReason`? | An explicit one: absence is the thing this project warns about | slice 6 |
+| 1 | ~~How are partial days and `unknown` days exported to FHIR?~~ **Settled in slice 6 (ADR 0011):** explicitly, as `registered` Observations with `dataAbsentReason`; provisional counts are "at least" | | slice 6 |
 | 2 | ~~Clock correction: margin size, interpolation between syncs, and what a clock reset does~~ **Settled in slice 4 (§5.4):** linear between syncs, 15 minute margin on day assignment, a reset makes the affected days unconfirmable. A counter reset is still not handled (ADR 0004) | | slice 4 |
 | 3 | Can a patient have two sensors for one role over time (replacement)? | **Settled in slice 3 for v1:** no, one sensor per patient and role. The completeness code takes a list of sensors per role, so replacement with enrolment date ranges can be added without changing it | later |
 | 4 | ~~Which period does the simulator cover?~~ **Settled in slice 1:** 13 weeks of local days, 2026-08-03 to 2026-11-01 inclusive (91 days), ending on the cohort's reference date, which is also a daylight saving change. A default setting in `config.py`, not a rule | | slice 1 |
-| 5 | Does HAPI keep the cohort's patient ids when loading Synthea's transaction bundles? | Check how FHIR over MCP loads them | slice 6 |
+| 5 | ~~Does HAPI keep the cohort's patient ids?~~ **Settled in slice 6:** not when the bundles are loaded as they are (they are POSTs), but yes when they are converted to PUTs with rewritten references (ADR 0011) | | slice 6 |
 | 6 | Is an HTTP gateway between phone and Kafka worth adding? | Not in v1 | after v1 |
-| 7 | Does a puff-count Observation have a suitable standard code? | Local code system until verified | slice 6 |
+| 7 | ~~Does a puff-count Observation have a suitable standard code?~~ **Settled in slice 6:** none found; local code system (ADR 0011) | | slice 6 |
 
 ## 13. Acceptance criteria (v1)
 

@@ -32,12 +32,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
       - run: uv sync --locked
-      - run: docker compose up -d --wait
+      - run: docker compose --profile fhir up -d --wait
       - run: uv run pytest -m integration
       - if: failure()
-        run: docker compose logs --no-color --tail 200
+        run: docker compose --profile fhir logs --no-color --tail 200
       - if: always()
-        run: docker compose down -v
+        run: docker compose --profile fhir down -v
 
   gitleaks:
     name: Secret scan

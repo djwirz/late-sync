@@ -14,8 +14,20 @@ from pathlib import Path
 import pytest
 from confluent_kafka import Consumer
 
-from late_sync import archive, checker, db, enrol, ingest, kafka, replay, report, simulate, work
-from late_sync.config import REJECTED_TOPIC, kafka_bootstrap
+from late_sync import (
+    archive,
+    checker,
+    db,
+    enrol,
+    fhir_io,
+    ingest,
+    kafka,
+    replay,
+    report,
+    simulate,
+    work,
+)
+from late_sync.config import REJECTED_TOPIC, fhir_base, kafka_bootstrap
 from late_sync.records import Actuation, Sync
 from late_sync.simulate import Run, Settings
 
@@ -334,3 +346,58 @@ def test_a_replay_in_any_order_gives_the_same_tables(
         replay.rebuild(shuffle_seed=seed)
         with db.connect() as conn:
             assert replay.compare(conn).ok
+
+
+def test_the_fhir_output_loads_beside_the_cohort_with_its_ids_and_statuses(
+    stack: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Needs `docker compose --profile fhir up -d` too."""
+    import httpx
+    import synthetic_cohort
+
+    from late_sync import fhir
+
+    fhir_io.wait_ready(timeout=300)
+    monkeypatch.setenv("LATE_SYNC_FHIR_DIR", str(tmp_path / "fhir"))
+    run = simulate.plan_run(1, enrol.sensors())
+    _send(run)
+    with db.connect() as conn:
+        ingest.run(conn, until_idle=True)
+        work.run(conn)
+        _, expected = fhir_io.export(conn)
+    assert expected["final"] > 0
+    assert expected["registered"] > 0  # unknown days are exported, not left out
+    assert sum(expected.values()) == 40 * 91
+
+    fhir_io.load_cohort()
+    fhir_io.load_adherence()
+    base = fhir_base()
+    assert fhir_io.check(expected) == []
+
+    # The cohort's own patient ids survived loading (spec 12 Q5), and a patient's Observations
+    # are there with their statuses.
+    patient = synthetic_cohort.inhalers()[0]["patient_id"]
+    assert httpx.get(f"{base}/Patient/{patient}").status_code == 200
+    found = httpx.get(
+        f"{base}/Observation",
+        params={"subject": f"Patient/{patient}", "code": f"{fhir.CODE_SYSTEM}|", "_count": "500"},
+    ).json()
+    assert found["total"] == 2 * 91
+    assert {e["resource"]["status"] for e in found["entry"]} <= {
+        "final",
+        "preliminary",
+        "registered",
+    }
+
+    # Loading again changes nothing: ids come from patient, role and day.
+    fhir_io.load_adherence()
+    assert fhir_io.check(expected) == []
+
+    # The check has teeth: a zero on a preliminary Observation, or a wrong count, is caught.
+    entry = found["entry"][0]["resource"]
+    bad = {**entry, "status": "preliminary", "valueQuantity": fhir._quantity(0)}
+    bad.pop("dataAbsentReason", None)
+    assert httpx.put(f"{base}/Observation/{bad['id']}", json=bad).status_code < 300
+    problems = fhir_io.check(expected)
+    assert any("zero" in p for p in problems)
+    assert fhir_io.check(expected + Counter({"final": 1})) != []
