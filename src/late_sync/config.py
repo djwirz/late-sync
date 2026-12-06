@@ -33,6 +33,14 @@ def fhir_base() -> str:
     return os.environ.get("LATE_SYNC_FHIR", "http://127.0.0.1:8080/fhir")
 
 
+def metrics_addr() -> str:
+    return os.environ.get("LATE_SYNC_METRICS_ADDR", "127.0.0.1")
+
+
+def metrics_port() -> int:
+    return int(os.environ.get("LATE_SYNC_METRICS_PORT", "9108"))
+
+
 def batch_size() -> int:
     return int(os.environ.get("LATE_SYNC_BATCH", "500"))
 

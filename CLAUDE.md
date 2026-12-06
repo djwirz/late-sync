@@ -3,7 +3,7 @@
 A Kafka pipeline for synthetic inhaler sensor events that arrive late, out of order or more than once, turned into controller and rescue adherence data that says how sure it is. The patients come from `synthetic-cohort`. Use they/them for Dan.
 
 ## Status
-Slices 1 to 6 are done: simulator with delivery faults, clock drift and resets, and a truth file, Kafka, ingester (idempotent, dead letters), Postgres, the adherence worker (day statuses, history), a Parquet archive with replay (invariant 5), FHIR export into HAPI and a checker for invariants 1 to 4 and 6. Slice 7 is planned. Slice 0 is done: `synthetic-cohort` v0.3.0 (spec §11).
+Slices 1 to 7 are done (v1): simulator with delivery faults, clock drift and resets, and a truth file, Kafka, ingester (idempotent, dead letters), Postgres, the adherence worker (day statuses, history), a Parquet archive with replay (invariant 5), FHIR export into HAPI, metrics and a dashboard, a one-command demo (`./demo.sh`) and a checker for invariants 1 to 4 and 6. Slice 0 is done: `synthetic-cohort` v0.3.0 (spec §11).
 
 ## How we work
 - Pull requests only. Never push to `main`. Merged PRs are the project's record.

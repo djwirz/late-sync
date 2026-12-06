@@ -191,3 +191,33 @@ def test_a_clearly_inside_puff_must_be_counted() -> None:
         sensors=SENSORS,
     )  # fmt: skip
     assert {r.invariant: r.ok for r in res}["3"] is False
+
+
+def test_controller_day_below_the_schedule_is_checked_like_any_other() -> None:
+    puffs = [
+        TruthPuff(
+            "c", 1, datetime(2026, 11, 1, 13, tzinfo=UTC), datetime(2026, 11, 1, 13, tzinfo=UTC), 1
+        )
+    ]
+    sensors = {"c": ("p1", "controller")}
+
+    def go(day: StoredDay) -> dict[str, bool | None]:
+        res = check(
+            puffs,
+            {"injected": {}},
+            [("c", 1, puffs[0].time)],
+            Counter(),
+            [],
+            days=[day],
+            sensors=sensors,
+        )
+        return {r.invariant: r.ok for r in res}
+
+    # one of two doses was really taken: confirmed 1 dose / 1 puff is right ...
+    ok = go(StoredDay("p1", "controller", DAY, "confirmed", 1, 1, None, 2))
+    assert ok["3"] is True
+    assert ok["4"] is True
+    # ... but claiming the full schedule is confidently wrong
+    assert go(StoredDay("p1", "controller", DAY, "confirmed", 2, 2, None, 2))["3"] is False
+    # a day with no dose proven by nothing must not be reported as zero doses
+    assert go(StoredDay("p1", "controller", DAY, "provisional", 0, 0, None, 2))["4"] is False
