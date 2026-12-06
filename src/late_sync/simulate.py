@@ -1,8 +1,9 @@
 """Seeded simulator (spec 8): true puffs, a sensor clock that drifts, and how records arrive.
 
-Every parameter below is INVENTED, not sourced from public material, except the regimens
-(puffs per dose, doses per day), which come from synthetic-cohort. The phone's clock is taken as
-true; only the sensor's clock is wrong.
+Every parameter below is INVENTED, except the regimens (puffs per dose, doses per day), which
+come from synthetic-cohort. A public source backs that clock resets happen (the reset rate is
+still invented). See docs/simulator-parameters.md for each parameter's basis and the sources.
+The phone's clock is taken as true; only the sensor's clock is wrong.
 """
 
 import random
@@ -61,7 +62,9 @@ class Settings:
     clock_offset_s: float = 120.0  # starts wrong by up to this many seconds, either way
     drift_ppm: float = 100.0  # runs fast or slow by up to this much
     wobble_ppm: float = 30.0  # and the rate changes by up to this much each week
-    reset_chance: float = 0.10  # chance a sensor's clock jumps once (1 hour to 40 days)
+    # chance a sensor's clock jumps once (1 hour to 40 days). Resets with unknown timing are
+    # reported in a public trial plan (docs/simulator-parameters.md); the rate and size invented.
+    reset_chance: float = 0.10
     # Stress uses of rescue, on purpose: one near a local midnight, and two in the repeated hour
     # when daylight saving ends (2026-11-01 is 25 hours long).
     edge_uses: bool = True
