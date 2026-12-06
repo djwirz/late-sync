@@ -19,6 +19,7 @@ CODE_SYSTEM = "http://example.org/late-sync/CodeSystem/inhaler-use"  # local; sp
 UCUM = "http://unitsofmeasure.org"
 DATA_ABSENT = "http://terminology.hl7.org/CodeSystem/data-absent-reason"
 RXNORM = "http://www.nlm.nih.gov/research/umls/rxnorm"
+LAST_SYNC_URL = "http://example.org/late-sync/StructureDefinition/last-sync"  # ADR 0013
 ROLE_CODES = {"controller": "controller-puffs", "rescue": "rescue-puffs"}
 CLOCK_NOTE = (
     "Not confirmed: the sensor's clock jumped during or around this day, so the count cannot be "
@@ -51,6 +52,7 @@ class ExportSensor:
     display: str
     puffs_per_dose: int | None
     doses_per_day: int | None
+    last_sync: datetime | None = None  # latest sync's phone time; None if it never synced
 
 
 def observation_id(patient_id: str, role: str, day: date) -> str:
@@ -133,7 +135,7 @@ def device(s: ExportSensor) -> dict[str, Any]:
                 "valueQuantity": [{"value": s.doses_per_day, "unit": "doses per day"}],
             }
         )
-    return {
+    dev: dict[str, Any] = {
         "resourceType": "Device",
         "id": s.sensor_id,
         "status": "active",
@@ -148,6 +150,9 @@ def device(s: ExportSensor) -> dict[str, Any]:
             }
         ],
     }
+    if s.last_sync is not None:  # never a guess: no sync, no extension (invariant 4, ADR 0013)
+        dev["extension"] = [{"url": LAST_SYNC_URL, "valueDateTime": s.last_sync.isoformat()}]
+    return dev
 
 
 def patient_bundle(sensors: list[ExportSensor], days: list[ExportDay]) -> dict[str, Any]:

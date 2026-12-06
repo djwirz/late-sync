@@ -30,11 +30,13 @@ def period_days() -> list[date]:
 def export_sensors(conn: psycopg.Connection) -> list[fhir.ExportSensor]:
     display = {(i["patient_id"], i["role"]): i["display"] for i in synthetic_cohort.inhalers()}
     rows = conn.execute(
-        "SELECT sensor_id, patient_id, role, rxnorm, puffs_per_dose, doses_per_day FROM sensors"
-        " ORDER BY patient_id, role"
+        "SELECT s.sensor_id, s.patient_id, s.role, s.rxnorm, s.puffs_per_dose, s.doses_per_day,"
+        " (SELECT max(y.phone_time) FROM syncs y WHERE y.sensor_id = s.sensor_id)"
+        " FROM sensors s ORDER BY s.patient_id, s.role"
     ).fetchall()
     return [
-        fhir.ExportSensor(r[0], r[1], r[2], r[3], display[(r[1], r[2])], r[4], r[5]) for r in rows
+        fhir.ExportSensor(r[0], r[1], r[2], r[3], display[(r[1], r[2])], r[4], r[5], r[6])
+        for r in rows
     ]
 
 
