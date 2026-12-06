@@ -20,6 +20,7 @@ from late_sync import (
     report,
     simulate,
     story,
+    study,
     truth,
     work,
 )
@@ -59,6 +60,9 @@ def main(argv: list[str] | None = None) -> int:
     dem.add_argument("--seed", type=int, default=1)
     dem.add_argument("--fhir", action="store_true", help="also export, load and check FHIR")
     dem.add_argument("--dashboard", action="store_true", help="serve metrics during the run")
+    stu = sub.add_parser("study", help="naive against completeness-aware adherence, in memory")
+    stu.add_argument("--seeds", type=int, default=study.SEEDS)
+    stu.add_argument("--out", type=Path, help="also write the picture here (a folder)")
     sub.add_parser("work", help="recompute every dirty patient-day (adherence worker)")
     adh = sub.add_parser("adherence", help="adherence over a range, from confirmed days only")
     adh.add_argument("patient_id")
@@ -118,6 +122,14 @@ def main(argv: list[str] | None = None) -> int:
         with db.connect() as conn:
             for path in figures.build(conn, args.out):
                 print(f"wrote {path}")
+    elif args.cmd == "study":
+        study_rows = study.sweep(args.seeds)
+        print(study.format_table(study_rows, args.seeds))
+        if args.out:
+            args.out.mkdir(parents=True, exist_ok=True)
+            path = args.out / "late-data-study.svg"
+            path.write_text(figures.study_svg(study_rows, args.seeds) + "\n")
+            print(f"wrote {path}")
     elif args.cmd == "story":
         with db.connect() as conn:
             print(story.tell(conn, args.patient, args.role, args.day))

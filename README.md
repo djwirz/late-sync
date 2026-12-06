@@ -42,6 +42,10 @@ before any  unknown      none                nothing proves anything about the d
 
 Until 2026-08-13 nobody could say the answer was two. The pipeline said "at least one" and, before that, nothing, never zero.
 
+**What waiting costs.** A study over invented phone and sync settings (`late-sync study`, in memory) compares a naive reading, where a day with no data counts as zero doses, with the completeness-aware one. In this simulation the naive figure reads about 6 to 15 points low and does not close by waiting; the aware one matches the truth on every day it reports and says how many days it left out. A method demonstration on synthetic data, not a finding: [the study](docs/late-data-study.md).
+
+![Naive against completeness-aware controller adherence, by how late you look: the naive figure falls short of the truth, the aware one reports fewer days but exact ones](docs/late-data-study.svg)
+
 ![The dashboard after a run: patient-days by status, records stored, consumer lag, dead letters, and a count of confirmed days that changed later, which stays at 0](docs/dashboard.jpg)
 
 ## How it is checked

@@ -12,7 +12,7 @@ from xml.sax.saxutils import escape
 
 import psycopg
 
-from late_sync import archive, report
+from late_sync import archive, report, study
 from late_sync.config import NOT_MEDICAL, PERIOD_END, PERIOD_START
 
 FONT = "font-family='-apple-system,Segoe UI,Helvetica,Arial,sans-serif'"
@@ -188,3 +188,98 @@ def build(conn: psycopg.Connection, out_dir: Path) -> list[Path]:
 
 
 __all__ = ["Cell", "build", "delay_svg", "heatmap_svg"]
+
+
+LINE_COLOURS = ("#08519c", "#6baed6", "#f0a030", "#b2182b")
+
+
+def study_svg(rows: list[study.Row], seeds: int) -> str:
+    """Two panels over the lag: how far the naive figure falls short of the truth, and the share
+    of days the aware figure could stand behind. One line per phone scenario."""
+    lags = sorted({r.lag_days for r in rows})
+    spans = max(len(lags) - 1, 1)
+    names = [n for n, _ in study.SCENARIOS]
+    width, height = 760, 570
+    left, w, h = 64, 640, 150
+    out = [
+        f"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 {width} {height}' "
+        f"width='{width}' height='{height}' role='img' "
+        "aria-label='Naive and completeness-aware controller adherence, by how late you look'>",
+        f"<rect width='{width}' height='{height}' rx='8' fill='#fff' stroke='#d0d7de'/>",
+        _text(16, 26, "Reading adherence from late data", 15),
+        _text(
+            16,
+            44,
+            f"Controller doses, {seeds} synthetic runs. Method demonstration, not a finding.",
+            11,
+            fill=MUTED,
+        ),
+    ]
+
+    for c, name in enumerate(names):  # a key, because the lines run close together
+        x = left + 175 * c
+        out.append(
+            f"<line x1='{x}' x2='{x + 18}' y1='64' y2='64' "
+            f"stroke='{LINE_COLOURS[c]}' stroke-width='3'/>"
+        )
+        out.append(_text(x + 24, 68, name, 11))
+
+    def panel(top: int, title: str, y_max: float, unit: str, value: "object") -> None:
+        out.append(_text(left, top - 8, title, 12))
+        for k in range(5):
+            y = top + h * (1 - k / 4)
+            out.append(
+                f"<line x1='{left}' x2='{left + w}' y1='{y:.1f}' y2='{y:.1f}' stroke='#eaeef2'/>"
+            )
+            out.append(_text(left - 8, y + 4, f"{y_max * k / 4:.0f}{unit}", 11, "end", MUTED))
+        for i, lag in enumerate(lags):
+            x = left + w * i / spans
+            out.append(_text(x, top + h + 16, f"{lag}", 11, "middle", MUTED))
+        for c, name in enumerate(names):
+            pts = []
+            for i, lag in enumerate(lags):
+                row = next(r for r in rows if r.scenario == name and r.lag_days == lag)
+                v = value(row.tally)  # type: ignore[operator]
+                pts.append((left + w * i / spans, top + h * (1 - v / y_max)))
+            out.append(
+                f"<polyline fill='none' stroke='{LINE_COLOURS[c]}' stroke-width='2' points='"
+                + " ".join(f"{x:.1f},{y:.1f}" for x, y in pts)
+                + "'/>"
+            )
+
+    panel(
+        104,
+        "Naive falls short of the true figure by (percentage points)",
+        20,
+        " pts",
+        lambda t: 100 * (t.true_rate - t.naive_rate),
+    )
+    panel(
+        104 + h + 72,
+        "Share of days the aware figure can report (confirmed)",
+        100,
+        "%",
+        lambda t: 100 * t.coverage,
+    )
+    out.append(
+        _text(
+            left + w / 2,
+            height - 62,
+            "days after the period ends that the figure is read",
+            11,
+            "middle",
+            MUTED,
+        )
+    )
+    out.append(
+        _text(
+            left,
+            height - 40,
+            "On the days it reports, the aware figure equals the truth in every run.",
+            11,
+            fill=MUTED,
+        )
+    )
+    out.append(_text(left, height - 16, NOT_MEDICAL, 11, fill=MUTED))
+    out.append("</svg>")
+    return "\n".join(out)

@@ -1,0 +1,56 @@
+<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 760 570' width='760' height='570' role='img' aria-label='Naive and completeness-aware controller adherence, by how late you look'>
+<rect width='760' height='570' rx='8' fill='#fff' stroke='#d0d7de'/>
+<text x='16.0' y='26.0' font-size='15' text-anchor='start' fill='#24292f' font-family='-apple-system,Segoe UI,Helvetica,Arial,sans-serif'>Reading adherence from late data</text>
+<text x='16.0' y='44.0' font-size='11' text-anchor='start' fill='#57606a' font-family='-apple-system,Segoe UI,Helvetica,Arial,sans-serif'>Controller doses, 3 synthetic runs. Method demonstration, not a finding.</text>
+<line x1='64' x2='82' y1='64' y2='64' stroke='#08519c' stroke-width='3'/>
+<text x='88.0' y='68.0' font-size='11' text-anchor='start' fill='#24292f' font-family='-apple-system,Segoe UI,Helvetica,Arial,sans-serif'>phone almost always near</text>
+<line x1='239' x2='257' y1='64' y2='64' stroke='#6baed6' stroke-width='3'/>
+<text x='263.0' y='68.0' font-size='11' text-anchor='start' fill='#24292f' font-family='-apple-system,Segoe UI,Helvetica,Arial,sans-serif'>near most days</text>
+<line x1='414' x2='432' y1='64' y2='64' stroke='#f0a030' stroke-width='3'/>
+<text x='438.0' y='68.0' font-size='11' text-anchor='start' fill='#24292f' font-family='-apple-system,Segoe UI,Helvetica,Arial,sans-serif'>often away</text>
+<line x1='589' x2='607' y1='64' y2='64' stroke='#b2182b' stroke-width='3'/>
+<text x='613.0' y='68.0' font-size='11' text-anchor='start' fill='#24292f' font-family='-apple-system,Segoe UI,Helvetica,Arial,sans-serif'>rarely near</text>
+<text x='64.0' y='96.0' font-size='12' text-anchor='start' fill='#24292f' font-family='-apple-system,Segoe UI,Helvetica,Arial,sans-serif'>Naive falls short of the true figure by (percentage points)</text>
+<line x1='64' x2='704' y1='254.0' y2='254.0' stroke='#eaeef2'/>
+<text x='56.0' y='258.0' font-size='11' text-anchor='end' fill='#57606a' font-family='-apple-system,Segoe UI,Helvetica,Arial,sans-serif'>0 pts</text>
+<line x1='64' x2='704' y1='216.5' y2='216.5' stroke='#eaeef2'/>
+<text x='56.0' y='220.5' font-size='11' text-anchor='end' fill='#57606a' font-family='-apple-system,Segoe UI,Helvetica,Arial,sans-serif'>5 pts</text>
+<line x1='64' x2='704' y1='179.0' y2='179.0' stroke='#eaeef2'/>
+<text x='56.0' y='183.0' font-size='11' text-anchor='end' fill='#57606a' font-family='-apple-system,Segoe UI,Helvetica,Arial,sans-serif'>10 pts</text>
+<line x1='64' x2='704' y1='141.5' y2='141.5' stroke='#eaeef2'/>
+<text x='56.0' y='145.5' font-size='11' text-anchor='end' fill='#57606a' font-family='-apple-system,Segoe UI,Helvetica,Arial,sans-serif'>15 pts</text>
+<line x1='64' x2='704' y1='104.0' y2='104.0' stroke='#eaeef2'/>
+<text x='56.0' y='108.0' font-size='11' text-anchor='end' fill='#57606a' font-family='-apple-system,Segoe UI,Helvetica,Arial,sans-serif'>20 pts</text>
+<text x='64.0' y='270.0' font-size='11' text-anchor='middle' fill='#57606a' font-family='-apple-system,Segoe UI,Helvetica,Arial,sans-serif'>0</text>
+<text x='224.0' y='270.0' font-size='11' text-anchor='middle' fill='#57606a' font-family='-apple-system,Segoe UI,Helvetica,Arial,sans-serif'>3</text>
+<text x='384.0' y='270.0' font-size='11' text-anchor='middle' fill='#57606a' font-family='-apple-system,Segoe UI,Helvetica,Arial,sans-serif'>7</text>
+<text x='544.0' y='270.0' font-size='11' text-anchor='middle' fill='#57606a' font-family='-apple-system,Segoe UI,Helvetica,Arial,sans-serif'>14</text>
+<text x='704.0' y='270.0' font-size='11' text-anchor='middle' fill='#57606a' font-family='-apple-system,Segoe UI,Helvetica,Arial,sans-serif'>28</text>
+<polyline fill='none' stroke='#08519c' stroke-width='2' points='64.0,199.7 224.0,210.6 384.0,210.6 544.0,210.6 704.0,210.6'/>
+<polyline fill='none' stroke='#6baed6' stroke-width='2' points='64.0,196.2 224.0,209.7 384.0,210.4 544.0,210.4 704.0,210.4'/>
+<polyline fill='none' stroke='#f0a030' stroke-width='2' points='64.0,188.5 224.0,207.1 384.0,209.3 544.0,210.5 704.0,210.5'/>
+<polyline fill='none' stroke='#b2182b' stroke-width='2' points='64.0,143.4 224.0,156.4 384.0,183.7 544.0,191.1 704.0,199.5'/>
+<text x='64.0' y='318.0' font-size='12' text-anchor='start' fill='#24292f' font-family='-apple-system,Segoe UI,Helvetica,Arial,sans-serif'>Share of days the aware figure can report (confirmed)</text>
+<line x1='64' x2='704' y1='476.0' y2='476.0' stroke='#eaeef2'/>
+<text x='56.0' y='480.0' font-size='11' text-anchor='end' fill='#57606a' font-family='-apple-system,Segoe UI,Helvetica,Arial,sans-serif'>0%</text>
+<line x1='64' x2='704' y1='438.5' y2='438.5' stroke='#eaeef2'/>
+<text x='56.0' y='442.5' font-size='11' text-anchor='end' fill='#57606a' font-family='-apple-system,Segoe UI,Helvetica,Arial,sans-serif'>25%</text>
+<line x1='64' x2='704' y1='401.0' y2='401.0' stroke='#eaeef2'/>
+<text x='56.0' y='405.0' font-size='11' text-anchor='end' fill='#57606a' font-family='-apple-system,Segoe UI,Helvetica,Arial,sans-serif'>50%</text>
+<line x1='64' x2='704' y1='363.5' y2='363.5' stroke='#eaeef2'/>
+<text x='56.0' y='367.5' font-size='11' text-anchor='end' fill='#57606a' font-family='-apple-system,Segoe UI,Helvetica,Arial,sans-serif'>75%</text>
+<line x1='64' x2='704' y1='326.0' y2='326.0' stroke='#eaeef2'/>
+<text x='56.0' y='330.0' font-size='11' text-anchor='end' fill='#57606a' font-family='-apple-system,Segoe UI,Helvetica,Arial,sans-serif'>100%</text>
+<text x='64.0' y='492.0' font-size='11' text-anchor='middle' fill='#57606a' font-family='-apple-system,Segoe UI,Helvetica,Arial,sans-serif'>0</text>
+<text x='224.0' y='492.0' font-size='11' text-anchor='middle' fill='#57606a' font-family='-apple-system,Segoe UI,Helvetica,Arial,sans-serif'>3</text>
+<text x='384.0' y='492.0' font-size='11' text-anchor='middle' fill='#57606a' font-family='-apple-system,Segoe UI,Helvetica,Arial,sans-serif'>7</text>
+<text x='544.0' y='492.0' font-size='11' text-anchor='middle' fill='#57606a' font-family='-apple-system,Segoe UI,Helvetica,Arial,sans-serif'>14</text>
+<text x='704.0' y='492.0' font-size='11' text-anchor='middle' fill='#57606a' font-family='-apple-system,Segoe UI,Helvetica,Arial,sans-serif'>28</text>
+<polyline fill='none' stroke='#08519c' stroke-width='2' points='64.0,335.7 224.0,331.7 384.0,331.7 544.0,331.7 704.0,331.7'/>
+<polyline fill='none' stroke='#6baed6' stroke-width='2' points='64.0,336.7 224.0,332.6 384.0,331.9 544.0,331.9 704.0,331.9'/>
+<polyline fill='none' stroke='#f0a030' stroke-width='2' points='64.0,339.5 224.0,334.2 384.0,332.9 544.0,332.5 704.0,332.5'/>
+<polyline fill='none' stroke='#b2182b' stroke-width='2' points='64.0,360.0 224.0,356.7 384.0,346.9 544.0,343.1 704.0,338.3'/>
+<text x='384.0' y='508.0' font-size='11' text-anchor='middle' fill='#57606a' font-family='-apple-system,Segoe UI,Helvetica,Arial,sans-serif'>days after the period ends that the figure is read</text>
+<text x='64.0' y='530.0' font-size='11' text-anchor='start' fill='#57606a' font-family='-apple-system,Segoe UI,Helvetica,Arial,sans-serif'>On the days it reports, the aware figure equals the truth in every run.</text>
+<text x='64.0' y='554.0' font-size='11' text-anchor='start' fill='#57606a' font-family='-apple-system,Segoe UI,Helvetica,Arial,sans-serif'>Synthetic data. Not a medical device; gives no clinical advice.</text>
+</svg>
