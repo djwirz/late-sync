@@ -1,0 +1,7 @@
+# Local only (ADR 0009). The exporter runs on the host: `late-sync metrics` or `./demo.sh --dashboard`.
+global:
+  scrape_interval: 5s
+scrape_configs:
+  - job_name: late-sync
+    static_configs:
+      - targets: ["host.docker.internal:9108"]

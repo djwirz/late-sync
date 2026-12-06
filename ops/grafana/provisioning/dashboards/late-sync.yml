@@ -1,0 +1,6 @@
+apiVersion: 1
+providers:
+  - name: late-sync
+    type: file
+    options:
+      path: /var/lib/grafana/dashboards

@@ -22,6 +22,7 @@ from late_sync import (
     fhir_io,
     ingest,
     kafka,
+    metrics,
     replay,
     report,
     simulate,
@@ -401,3 +402,48 @@ def test_the_fhir_output_loads_beside_the_cohort_with_its_ids_and_statuses(
     problems = fhir_io.check(expected)
     assert any("zero" in p for p in problems)
     assert fhir_io.check(expected + Counter({"final": 1})) != []
+
+
+def test_the_exporter_reports_what_the_tables_and_kafka_hold(
+    stack: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import httpx
+
+    from late_sync import story
+
+    monkeypatch.setenv("LATE_SYNC_ARCHIVE", str(tmp_path / "archive"))
+    run = simulate.plan_run(1, enrol.sensors())
+    _send(run)
+    collector = metrics.start(port=19108, addr="127.0.0.1")
+    try:
+        with db.connect() as conn:
+            ingest.run(conn, until_idle=True)
+            work.run(conn)
+        archive.run(until_idle=True)
+        text = httpx.get("http://127.0.0.1:19108/metrics").text
+        with db.connect() as conn:
+            stored = db.count_actuations(conn)
+            replay.rebuild()  # fills the replay history the story reads
+            told = story.tell(conn)
+    finally:
+        collector.close()
+
+    def value(name: str) -> float:
+        line = next(x for x in text.splitlines() if x.startswith(name))
+        return float(line.rsplit(" ", 1)[1])
+
+    assert value("late_sync_puffs_stored") == stored
+    assert value('late_sync_consumer_lag{group="late-sync-ingester"}') == 0
+    assert value('late_sync_consumer_lag{group="late-sync-archiver"}') == 0
+    assert value("late_sync_confirmed_days_replaced") == 0
+    assert value("late_sync_dirty_days") == 0
+    assert value("late_sync_puffs_stored") + value("late_sync_syncs_stored") + sum(
+        float(x.rsplit(" ", 1)[1])
+        for x in text.splitlines()
+        if x.startswith("late_sync_rejections{")
+    ) + value("late_sync_repeats_absorbed") == len(run.deliveries)  # every record accounted for
+
+    # The story finds a day that went from unknown, to provisional, to confirmed.
+    assert "unknown" in told
+    assert "provisional" in told
+    assert "confirmed" in told

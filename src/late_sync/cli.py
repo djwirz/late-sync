@@ -9,13 +9,16 @@ from late_sync import (
     archive,
     checker,
     db,
+    demo,
     enrol,
     fhir_io,
     ingest,
     kafka,
+    metrics,
     replay,
     report,
     simulate,
+    story,
     truth,
     work,
 )
@@ -42,6 +45,17 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("report", help="when data arrived: delay from puff to arrival and to confirmed")
     fh = sub.add_parser("fhir", help="export adherence as FHIR, load it into HAPI, check it")
     fh.add_argument("action", choices=["export", "load", "check"])
+    sub.add_parser("metrics", help="serve Prometheus metrics read from Postgres and Kafka")
+    sto = sub.add_parser(
+        "story", help="how one patient-day changed as syncs arrived (needs replay)"
+    )
+    sto.add_argument("--patient")
+    sto.add_argument("--role", choices=["controller", "rescue"], default="rescue")
+    sto.add_argument("--day", type=date.fromisoformat)
+    dem = sub.add_parser("demo", help="the whole pipeline on one seeded run, then the checker")
+    dem.add_argument("--seed", type=int, default=1)
+    dem.add_argument("--fhir", action="store_true", help="also export, load and check FHIR")
+    dem.add_argument("--dashboard", action="store_true", help="serve metrics during the run")
     sub.add_parser("work", help="recompute every dirty patient-day (adherence worker)")
     adh = sub.add_parser("adherence", help="adherence over a range, from confirmed days only")
     adh.add_argument("patient_id")
@@ -95,6 +109,13 @@ def main(argv: list[str] | None = None) -> int:
     elif args.cmd == "report":
         with db.connect() as conn:
             print(report.build(conn))
+    elif args.cmd == "metrics":
+        metrics.serve_forever()
+    elif args.cmd == "story":
+        with db.connect() as conn:
+            print(story.tell(conn, args.patient, args.role, args.day))
+    elif args.cmd == "demo":
+        return demo.run(main, args.seed, args.fhir, args.dashboard)
     elif args.cmd == "fhir":
         return _fhir(args.action)
     elif args.cmd == "work":

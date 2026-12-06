@@ -47,6 +47,7 @@ It shows Kafka consumers that are safe under redelivery, event time against arri
 | adherence worker | Recomputes each patient role that has a dirty day, over its whole span, from the stored records, and sets each day's status. A clock correction can move a puff to another day, so one dirty day is not enough to know what changed. |
 | archiver | Its own consumer group. Writes every record, duplicates and bad records included, as received to Parquet, with the simulated arrival time from the `received-at` header (ADR 0010). Never parses. |
 | replay | Rebuilds the tables from the archive into a scratch schema with the ingest code and the worker, then compares them with the live ones (invariant 5). |
+| metrics | A read-only exporter (`late-sync metrics`): at each scrape it reads Postgres and Kafka and reports puffs and syncs stored, days by status, dirty-day backlog, dead letters by reason, consumer lag, repeats absorbed and confirmed days changed later. Stages are short commands, so counters inside them would vanish when they exit. Prometheus and Grafana (Compose profile `observe`) show it. |
 | report | DuckDB over the archive and the replay: delay from puff to arrival, and from a day's end to `confirmed`. |
 | FHIR export | Turns adherence days into FHIR R4 resources, one transaction bundle per patient, and loads them into HAPI beside the cohort (ADR 0011). `fhir check` asks HAPI for counts by status and for any zero that is not `final`. |
 | checker | Compares stored results with the truth file and reports each invariant. |
@@ -153,7 +154,7 @@ Since slice 2 it models phone syncs (a patient's phone is near with some chance 
 
 ## 9. Stack
 
-Python 3.12, uv, ruff, mypy (strict), pytest and Hypothesis. `confluent-kafka`, `psycopg`, pydantic, PyArrow, DuckDB, `prometheus-client`. Apache Kafka (KRaft), Postgres, HAPI FHIR, Prometheus and Grafana in Docker Compose. Versions checked on 2026-12-03 against PyPI and Docker Hub (slice 1): confluent-kafka 2.16.2, psycopg 3.3.9, pydantic 2.14.4, pytest 9.2.0, Hypothesis 6.170.27 (checked again when slice 3 first used it), ruff 0.17.6, mypy 2.4.1, uv 0.13.9, `apache/kafka:4.4.0`, `postgres:18.7`. PyArrow 26.0.1 and DuckDB 2.0.1 were checked on 2026-12-05 (slice 5). httpx 0.29.0 and HAPI `hapiproject/hapi:v9.0.0-1` were checked on 2026-12-06 (slice 6). `prometheus-client`, Prometheus and Grafana are checked in the slice that first uses them. Python is `==3.12.*` because synthetic-cohort requires it.
+Python 3.12, uv, ruff, mypy (strict), pytest and Hypothesis. `confluent-kafka`, `psycopg`, pydantic, PyArrow, DuckDB, `prometheus-client`. Apache Kafka (KRaft), Postgres, HAPI FHIR, Prometheus and Grafana in Docker Compose. Versions checked on 2026-12-03 against PyPI and Docker Hub (slice 1): confluent-kafka 2.16.2, psycopg 3.3.9, pydantic 2.14.4, pytest 9.2.0, Hypothesis 6.170.27 (checked again when slice 3 first used it), ruff 0.17.6, mypy 2.4.1, uv 0.13.9, `apache/kafka:4.4.0`, `postgres:18.7`. PyArrow 26.0.1 and DuckDB 2.0.1 were checked on 2026-12-05 (slice 5). httpx 0.29.0 and HAPI `hapiproject/hapi:v9.0.0-1` were checked on 2026-12-06 (slice 6). `prometheus-client` 0.26.0, `prom/prometheus:v3.16.0` and `grafana/grafana:13.0.14` were checked on 2026-12-06 (slice 7). Python is `==3.12.*` because synthetic-cohort requires it.
 
 ## 10. Testing and CI
 
@@ -161,6 +162,7 @@ Python 3.12, uv, ruff, mypy (strict), pytest and Hypothesis. `confluent-kafka`, 
 - **Property:** any permutation and duplication of a sensor's records gives the same tables.
 - **Integration:** real Kafka and Postgres containers, including killing the ingester mid-batch.
 - **End to end:** a seeded run with all faults on, then the checker; then a replay from the archive and a comparison (invariant 5). The tests also show the comparison can fail: an archive missing a record, or a live day changed by hand.
+- **Demo:** CI runs `./demo.sh` (the seeded run, the replay and the checker), so the one-command claim (§13) is tested, not just written. Its exit code is the checker's.
 - **CI on every PR:** all of the above plus gitleaks.
 
 ## 11. Slice plan
@@ -172,7 +174,7 @@ Python 3.12, uv, ruff, mypy (strict), pytest and Hypothesis. `confluent-kafka`, 
 4. **Clocks and days:** drift, correction, daylight saving.
 5. **Archive and replay (done):** Parquet, rebuild and compare (invariant 5), a DuckDB report of when data arrived: delay from puff to arrival, and from day's end to `confirmed`.
 6. **FHIR output (done):** export, load into HAPI beside the cohort.
-7. **Observability and README:** metrics, dashboard, one-command demo, the story of one patient-day changing as syncs arrive.
+7. **Observability and README (done):** metrics, dashboard, one-command demo (`./demo.sh`), the story of one patient-day changing as syncs arrive (`late-sync story`).
 
 ## 12. Open questions
 
@@ -188,8 +190,8 @@ Python 3.12, uv, ruff, mypy (strict), pytest and Hypothesis. `confluent-kafka`, 
 
 ## 13. Acceptance criteria (v1)
 
-1. One command on a fresh clone with Docker runs a seeded simulation through the whole pipeline and prints the checker's report with every invariant holding.
-2. The same run replayed gives identical adherence tables.
-3. The loaded HAPI server returns a patient's adherence Observations, with statuses.
-4. The README shows one day that went from `unknown` to `provisional` to `confirmed`, and how long data took to arrive across the run.
-5. CI is green and a dashboard shows the run.
+1. (met in slice 7: `./demo.sh`) One command on a fresh clone with Docker runs a seeded simulation through the whole pipeline and prints the checker's report with every invariant holding.
+2. (met in slice 5) The same run replayed gives identical adherence tables.
+3. (met in slice 6) The loaded HAPI server returns a patient's adherence Observations, with statuses.
+4. (met in slice 7: README) The README shows one day that went from `unknown` to `provisional` to `confirmed`, and how long data took to arrive across the run.
+5. (met in slice 7: `./demo.sh --dashboard`) CI is green and a dashboard shows the run.
