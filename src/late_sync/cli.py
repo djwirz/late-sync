@@ -12,6 +12,7 @@ from late_sync import (
     demo,
     enrol,
     fhir_io,
+    figures,
     ingest,
     kafka,
     metrics,
@@ -43,6 +44,8 @@ def main(argv: list[str] | None = None) -> int:
     rep.add_argument("--shuffle", type=int, metavar="SEED", help="apply records in a random order")
     rep.add_argument("--one-pass", action="store_true", help="one worker pass, not a day at a time")
     sub.add_parser("report", help="when data arrived: delay from puff to arrival and to confirmed")
+    figs = sub.add_parser("figures", help="draw the README's two SVG pictures from the stored data")
+    figs.add_argument("--out", type=Path, default=Path("docs"))
     fh = sub.add_parser("fhir", help="export adherence as FHIR, load it into HAPI, check it")
     fh.add_argument("action", choices=["export", "load", "check"])
     sub.add_parser("metrics", help="serve Prometheus metrics read from Postgres and Kafka")
@@ -111,6 +114,10 @@ def main(argv: list[str] | None = None) -> int:
             print(report.build(conn))
     elif args.cmd == "metrics":
         metrics.serve_forever()
+    elif args.cmd == "figures":
+        with db.connect() as conn:
+            for path in figures.build(conn, args.out):
+                print(f"wrote {path}")
     elif args.cmd == "story":
         with db.connect() as conn:
             print(story.tell(conn, args.patient, args.role, args.day))

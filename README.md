@@ -16,13 +16,17 @@ The exit code is the checker's: 1 if any invariant fails. CI runs this same comm
 
 ## What a run shows
 
-These are real outputs of the demo on seed 1. Numbers from one run, not a benchmark: another seed gives other numbers.
+These are real outputs of the demo on seed 1. The two pictures are drawn from that run's tables and archive by `uv run late-sync figures` (plain SVG, no plotting library). Numbers from one run, not a benchmark: another seed gives other numbers.
 
 **The checker** compares what the pipeline stored with what the simulator knows really happened. In this run, 4,356 puffs were stored once each, though 490 repeat sends of puffs were absorbed; none invented; 3,444 days were confirmed and none had a wrong count (1,619 of them true zeros); 63 days were still provisional at the end, 4 held back because a sensor's clock jumped; and a replay of the archive rebuilt the same tables.
 
 **How late the data was.** Half of the puffs arrived within about a day of happening, nine in ten within about a week, 99 in 100 within about 17 days, and the longest took about 32 days. About half arrived more than a day late. After a day ended, 1,936 of 3,444 confirmed days were proven the next day, and 360 took more than a week. (Counted in whole simulated days.)
 
+![How late the puffs arrived: half within about a day, 99 in 100 within about 17 days](docs/arrival-delay.svg)
+
 **Controller adherence.** Patients miss doses, some a few and some many, with a few bad spells (every rate invented, spec §8). The simulator really took 3,043 of 3,640 scheduled controller doses (about 84%). `late-sync adherence` reads confirmed days only: one steady patient shows `91 of 91 days confirmed; 0 left out. Doses taken 179 of 182 scheduled.`, a lapsing one `Doses taken 89 of 182 scheduled.` Of the confirmed controller days, 463 were below the schedule and 181 had no dose at all, which are true zeros: the day was proven complete and nothing was taken. The checker holds those days to the same exact counts as any other.
+
+![Controller doses taken, 20 patients by day: bad spells show as orange runs, and days not yet proven complete are hatched, never orange](docs/controller-days.svg)
 
 **One day changing as syncs arrived.** A rescue-inhaler day from the run, chosen by a rule (the day with the most changes that went from unknown to provisional to confirmed), not by hand:
 
