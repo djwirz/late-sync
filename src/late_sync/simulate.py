@@ -22,7 +22,8 @@ from late_sync.enrol import Sensor
 from late_sync.records import Actuation, Sync
 from late_sync.truth import TruthPuff
 
-# invented: controller doses at 08:00 and 20:00 local, every one taken on time
+# invented: controller doses are scheduled at 08:00 and 20:00 local; a dose that is taken is taken
+# on time (whether it is taken at all is `Settings.controller_*`)
 CONTROLLER_DOSE_TIMES = (time(8, 0), time(20, 0))
 # invented: seconds between puffs inside one dose
 PUFF_GAP_SECONDS = 30
@@ -48,6 +49,14 @@ class Settings:
     malformed: int = 3  # bad records injected (counts, not chances)
     unknown_sensor: int = 3
     conflicting: int = 3  # same (sensor_id, seq) as a real puff, a different time
+    # Missed controller doses (all invented; no sourced figures). Each patient keeps to the schedule
+    # at their own rate, and a few have bad spells when most doses are missed.
+    controller_steady_share: float = 0.7  # share of patients who take nearly every dose
+    controller_steady_rate: tuple[float, float] = (0.93, 1.0)  # their chance of taking a dose
+    controller_lapsing_rate: tuple[float, float] = (0.5, 0.85)  # everyone else's
+    spell_chance_per_day: float = 0.02  # chance a bad spell starts on a day
+    spell_days: tuple[int, int] = (3, 10)
+    spell_take_chance: float = 0.15  # chance a dose is taken during a bad spell
     # The sensor's clock, loosely like a cheap quartz clock (no sourced figures):
     clock_offset_s: float = 120.0  # starts wrong by up to this many seconds, either way
     drift_ppm: float = 100.0  # runs fast or slow by up to this much
@@ -65,6 +74,9 @@ class Settings:
             near_chance=(1.0, 1.0),
             sync_hours=(23, 23),
             gap_chance_per_day=0.0,
+            controller_steady_share=1.0,
+            controller_steady_rate=(1.0, 1.0),
+            spell_chance_per_day=0.0,
             lost_sensor_chance=0.0,
             withhold_chance=0.0,
             resend_chance=0.0,
@@ -92,6 +104,39 @@ def _cluster(first: datetime, n: int) -> list[datetime]:
     return [first + timedelta(seconds=i * PUFF_GAP_SECONDS) for i in range(n)]
 
 
+def _controller_doses_taken(
+    sensor: Sensor, seed: int, settings: Settings, days: list[date]
+) -> set[tuple[date, int]]:
+    """The (day, dose number) pairs a patient really took. A patient's own random stream, so
+    it does not move any other draw."""
+    rng = random.Random(f"{seed}|{sensor.patient_id}|adherence")  # noqa: S311
+    steady = rng.random() < settings.controller_steady_share
+    rate = rng.uniform(
+        *(settings.controller_steady_rate if steady else settings.controller_lapsing_rate)
+    )
+    spell: set[date] = set()
+    i = 0
+    while i < len(days):
+        if rng.random() < settings.spell_chance_per_day:
+            length = rng.randint(*settings.spell_days)
+            spell.update(days[i : i + length])
+            i += length
+        i += 1
+    return {
+        (day, n)
+        for day in days
+        for n in range(sensor.doses_per_day or 0)
+        if rng.random() < (settings.spell_take_chance if day in spell else rate)
+    }
+
+
+def controller_doses(sensor: Sensor, seed: int, settings: Settings) -> tuple[int, int]:
+    """(scheduled, taken) over the period, for run.json."""
+    days = list(_days(PERIOD_START, PERIOD_END))
+    taken = _controller_doses_taken(sensor, seed, settings, days)
+    return len(days) * (sensor.doses_per_day or 0), len(taken)
+
+
 def true_puff_times(
     sensor: Sensor,
     seed: int,
@@ -105,10 +150,14 @@ def true_puff_times(
     tz = ZoneInfo(TIMEZONE)
     times: list[datetime] = []
     days = list(_days(start, end))
+    taken = (
+        _controller_doses_taken(sensor, seed, settings, days) if sensor.role == "controller" else ()
+    )
     for day in days:
         if sensor.role == "controller":
-            for t in CONTROLLER_DOSE_TIMES[: sensor.doses_per_day or 0]:
-                times += _cluster(datetime.combine(day, t, tzinfo=tz), sensor.puffs_per_dose)
+            for n, t in enumerate(CONTROLLER_DOSE_TIMES[: sensor.doses_per_day or 0]):
+                if (day, n) in taken:
+                    times += _cluster(datetime.combine(day, t, tzinfo=tz), sensor.puffs_per_dose)
         elif rng.random() < RESCUE_DAY_CHANCE:
             # drawn as a UTC instant inside the local day, so the repeated hour is unambiguous
             first = day_window(day)[0] + timedelta(
@@ -188,6 +237,7 @@ class Run:
     truth: list[TruthPuff]
     injected: dict[str, int]
     clock_resets: list[dict[str, Any]] = field(default_factory=list)
+    controller_doses: dict[str, int] = field(default_factory=dict)  # scheduled and taken
 
 
 def _sensor_delivery(
@@ -290,7 +340,13 @@ def plan_run(seed: int, sensors: list[Sensor], settings: Settings | None = None)
 
     bad, injected = _bad_records(seed, sensors, settings, deliveries, truth_rows)
     deliveries = sorted(deliveries + bad, key=lambda d: d.arrival)
-    return Run(seed, settings, deliveries, truth_rows, injected, resets)
+    scheduled = taken = 0
+    for sensor in sensors:
+        if sensor.role == "controller":
+            a, b = controller_doses(sensor, seed, settings)
+            scheduled, taken = scheduled + a, taken + b
+    doses = {"scheduled": scheduled, "taken": taken}
+    return Run(seed, settings, deliveries, truth_rows, injected, resets, doses)
 
 
 def _bad_records(
@@ -356,6 +412,7 @@ def save_truth(run: Run, out_dir: Path) -> None:
         "puffs_delivered": sum(t.delivered for t in run.truth),
         "records_sent": len(run.deliveries),
         "clock_resets": run.clock_resets,
+        "controller_doses": run.controller_doses,
     }
     truth.write(out_dir, run.truth, meta)
 
