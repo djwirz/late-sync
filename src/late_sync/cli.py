@@ -10,6 +10,7 @@ from late_sync import (
     checker,
     db,
     enrol,
+    fhir_io,
     ingest,
     kafka,
     replay,
@@ -39,6 +40,8 @@ def main(argv: list[str] | None = None) -> int:
     rep.add_argument("--shuffle", type=int, metavar="SEED", help="apply records in a random order")
     rep.add_argument("--one-pass", action="store_true", help="one worker pass, not a day at a time")
     sub.add_parser("report", help="when data arrived: delay from puff to arrival and to confirmed")
+    fh = sub.add_parser("fhir", help="export adherence as FHIR, load it into HAPI, check it")
+    fh.add_argument("action", choices=["export", "load", "check"])
     sub.add_parser("work", help="recompute every dirty patient-day (adherence worker)")
     adh = sub.add_parser("adherence", help="adherence over a range, from confirmed days only")
     adh.add_argument("patient_id")
@@ -92,6 +95,8 @@ def main(argv: list[str] | None = None) -> int:
     elif args.cmd == "report":
         with db.connect() as conn:
             print(report.build(conn))
+    elif args.cmd == "fhir":
+        return _fhir(args.action)
     elif args.cmd == "work":
         with db.connect() as conn:
             w = work.run(conn)
@@ -125,6 +130,26 @@ def main(argv: list[str] | None = None) -> int:
         with db.connect() as conn:
             print(f"{db.count_actuations(conn)} puffs stored. {NOT_MEDICAL}")
     return 0
+
+
+def _fhir(action: str) -> int:
+    if action == "export":
+        with db.connect() as conn:
+            folder, counts = fhir_io.export(conn)
+        print(f"wrote one bundle per patient to {folder}; Observations by status: {dict(counts)}")
+        print(NOT_MEDICAL)
+        return 0
+    fhir_io.wait_ready()
+    if action == "load":
+        n = fhir_io.load_cohort()
+        m = fhir_io.load_adherence()
+        print(f"loaded {n} cohort patients and {m} adherence bundles")
+        return 0
+    with db.connect() as conn:
+        _, expected = fhir_io.build(conn)
+    problems = fhir_io.check(expected)
+    print("FHIR output matches the tables" if not problems else "\n".join(problems))
+    return 1 if problems else 0
 
 
 if __name__ == "__main__":

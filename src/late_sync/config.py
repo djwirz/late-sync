@@ -25,6 +25,14 @@ def archive_dir() -> Path:
     return Path(os.environ.get("LATE_SYNC_ARCHIVE", "archive"))
 
 
+def fhir_dir() -> Path:
+    return Path(os.environ.get("LATE_SYNC_FHIR_DIR", "fhir"))
+
+
+def fhir_base() -> str:
+    return os.environ.get("LATE_SYNC_FHIR", "http://127.0.0.1:8080/fhir")
+
+
 def batch_size() -> int:
     return int(os.environ.get("LATE_SYNC_BATCH", "500"))
 

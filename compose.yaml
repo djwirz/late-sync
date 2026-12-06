@@ -37,3 +37,13 @@ services:
       interval: 3s
       timeout: 5s
       retries: 20
+
+  # Slice 6. Only started with `--profile fhir`: a Java server that takes a minute or two to start.
+  hapi:
+    profiles: ["fhir"]
+    image: hapiproject/hapi:v9.0.0-1
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      JAVA_TOOL_OPTIONS: "-Xmx2g"
+    # The image has no shell, so no container healthcheck: `late-sync fhir` waits for /fhir/metadata.
