@@ -19,8 +19,9 @@ from late_sync.config import MARGIN_MINUTES, TIMEZONE
 from late_sync.db import Rebuild
 from late_sync.truth import TruthPuff
 
-# Only these modules may touch the truth file. `cli` just dispatches to them.
-TRUTH_READERS = {"simulate.py", "truth.py", "checker.py", "cli.py"}
+# Only these modules may touch the truth file. `cli` just dispatches to them. `study` is a
+# checker-side tool: it compares readings of the records with the simulator's truth (slice 8).
+TRUTH_READERS = {"simulate.py", "truth.py", "checker.py", "cli.py", "study.py"}
 _FORBIDDEN_IMPORTS = {"truth", "simulate", "checker"}
 _FORBIDDEN_STRINGS = ("truth.jsonl", "run.json")
 

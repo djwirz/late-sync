@@ -7,20 +7,12 @@ stored.
 """
 
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime
 
 import psycopg
 
-from late_sync.clocks import SyncPoint, place, suspect_windows
-from late_sync.completeness import (
-    Regimen,
-    complete_through,
-    day_result,
-    day_window,
-    local_day,
-    role_complete_through,
-)
-from late_sync.config import PERIOD_END, PERIOD_START, SETTLE_DAYS
+from late_sync.completeness import Regimen
+from late_sync.days import SensorRecords, role_days
 
 
 @dataclass
@@ -45,11 +37,7 @@ def _recompute_role(
     if not sensors:
         return
     regimen = Regimen(role, sensors[0][1] or 1, sensors[0][2])
-    origin = day_window(PERIOD_START)[0]  # sensors are enrolled at the start of the period
-    placed = []  # puffs on the phone's clock; puffs in a suspect interval are left out
-    sync_times = []
-    windows = []
-    per_sensor = []
+    records = []
     for sensor_id, _, _ in sensors:
         acts = conn.execute(
             "SELECT seq, sensor_time FROM actuations WHERE sensor_id = %s", (sensor_id,)
@@ -58,25 +46,10 @@ def _recompute_role(
             "SELECT phone_time, sensor_time_at_sync, last_seq FROM syncs WHERE sensor_id = %s",
             (sensor_id,),
         ).fetchall()
-        points = [SyncPoint(s[0], s[1], s[2]) for s in syncs]
-        for seq, sensor_time in acts:
-            at = place(seq, sensor_time, points, origin)
-            if at is not None:
-                placed.append(at)
-        sync_times += [p.phone for p in points]
-        windows += suspect_windows(points, origin)
-        per_sensor.append(
-            complete_through([a[0] for a in acts], [(p.phone, p.last_seq) for p in points])
+        records.append(
+            SensorRecords([(a[0], a[1]) for a in acts], [(s[0], s[1], s[2]) for s in syncs])
         )
-    role_ct = role_complete_through(per_sensor)
-
-    last = max([local_day(t) for t in [*placed, *sync_times]] + [PERIOD_START])
-    if role_ct is not None:
-        last = max(last, local_day(role_ct))
-    last = min(last, PERIOD_END + timedelta(days=SETTLE_DAYS + 1))
-    day = PERIOD_START
-    while day <= last:
-        res = day_result(day, role_ct, placed, sync_times, regimen, windows)
+    for day, res in role_days(regimen, records):
         row = conn.execute(
             "SELECT status, puffs, doses_taken, doses_scheduled, reason FROM adherence_days"
             " WHERE patient_id = %s AND role = %s AND day = %s",
@@ -84,7 +57,6 @@ def _recompute_role(
         ).fetchone()
         new = (res.status, res.puffs, res.doses_taken, res.doses_scheduled, res.reason)
         if (row is None and res.status == "unknown") or (row is not None and tuple(row) == new):
-            day += timedelta(days=1)
             continue  # a missing row already means unknown, or nothing changed
         previous = row[0] if row else None
         replaced = previous == "confirmed"
@@ -105,7 +77,6 @@ def _recompute_role(
         )
         stats.days_written += 1
         stats.replaced_confirmed += replaced
-        day += timedelta(days=1)
 
 
 def run(conn: psycopg.Connection, as_of: datetime | None = None) -> WorkStats:
