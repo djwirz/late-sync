@@ -82,6 +82,7 @@ Honest about what this is not:
 - A sensor's counter is assumed never to reset (ADR 0004); only its clock can.
 - One sensor per patient and role; no replacement.
 - The phone's clock is trusted.
+- A sensor that never records a puff leaves no gap in its counter, so a `confirmed` day could still be missing it; the completeness proof can't see that, and the simulator doesn't model it ([simulator-parameters.md](docs/simulator-parameters.md)).
 - Every simulator rate is invented, and each says so in `Settings`. Nothing here is how any real product behaves.
 - No SMART launch in front of HAPI, and only the 20 cohort patients that have inhalers are loaded.
 - Pipeline stages are run by hand (the demo does this for you); there is no scheduler.
