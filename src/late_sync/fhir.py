@@ -151,7 +151,8 @@ def device(s: ExportSensor) -> dict[str, Any]:
         ],
     }
     if s.last_sync is not None:  # never a guess: no sync, no extension (invariant 4, ADR 0013)
-        dev["extension"] = [{"url": LAST_SYNC_URL, "valueDateTime": s.last_sync.isoformat()}]
+        local = s.last_sync.astimezone(ZoneInfo(TIMEZONE)).isoformat()  # the local day (ADR 0015)
+        dev["extension"] = [{"url": LAST_SYNC_URL, "valueDateTime": local}]
     return dev
 
 
