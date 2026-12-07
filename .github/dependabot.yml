@@ -1,0 +1,38 @@
+# Monthly, one grouped PR per ecosystem. Actions stay pinned to full commit SHAs: Dependabot
+# updates the SHA and its version comment.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]
+
+  - package-ecosystem: uv
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      python:
+        patterns: ["*"]
+    ignore:
+      # The cohort's tag decides the simulated patients, so moving it is a deliberate change.
+      - dependency-name: synthetic-cohort
+
+  - package-ecosystem: docker-compose
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      images:
+        patterns: ["*"]
+    ignore:
+      # Runtimes held on purpose: a major version is a decision, not a routine bump.
+      - dependency-name: postgres
+        update-types: ["version-update:semver-major"]
+      - dependency-name: apache/kafka
+        update-types: ["version-update:semver-major"]
+      - dependency-name: hapiproject/hapi
+        update-types: ["version-update:semver-major"]
