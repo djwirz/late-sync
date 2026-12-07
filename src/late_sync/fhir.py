@@ -155,12 +155,17 @@ def device(s: ExportSensor) -> dict[str, Any]:
     return dev
 
 
-def patient_bundle(sensors: list[ExportSensor], days: list[ExportDay]) -> dict[str, Any]:
-    """A transaction of PUTs (devices first), so loading it again updates rather than adds."""
+def patient_bundle(
+    sensors: list[ExportSensor], days: list[ExportDay], as_of: datetime | None = None
+) -> dict[str, Any]:
+    """A transaction of PUTs (devices first), so loading it again updates rather than adds.
+    An as-of bundle says so in `timestamp`: the simulated time its states are as of."""
     resources = [device(s) for s in sensors] + [observation(d) for d in days]
+    stamp = {} if as_of is None else {"timestamp": as_of.isoformat()}
     return {
         "resourceType": "Bundle",
         "type": "transaction",
+        **stamp,
         "entry": [
             {
                 "resource": r,

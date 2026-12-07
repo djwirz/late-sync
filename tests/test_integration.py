@@ -1,5 +1,6 @@
 """Needs `docker compose up -d --wait` and `late-sync init`. Run with `pytest -m integration`."""
 
+import itertools
 import json
 import os
 import random
@@ -8,7 +9,7 @@ import sys
 import time
 from collections import Counter
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 import pytest
@@ -447,3 +448,62 @@ def test_the_exporter_reports_what_the_tables_and_kafka_hold(
     assert "unknown" in told
     assert "provisional" in told
     assert "confirmed" in told
+
+
+def test_an_as_of_export_shows_days_arrive_and_never_takes_a_confirmed_day_back(
+    stack: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ADR 0014: states and last syncs as the replay knew them at each day's end."""
+    from late_sync.completeness import day_window
+
+    monkeypatch.setenv("LATE_SYNC_ARCHIVE", str(tmp_path / "archive"))
+    run = simulate.plan_run(1, enrol.sensors())
+    _send(run)
+    with db.connect() as conn:
+        conn.execute("DROP SCHEMA IF EXISTS replay CASCADE")  # a replay left by another test
+        conn.commit()
+        ingest.run(conn, until_idle=True)
+        work.run(conn)
+        with pytest.raises(fhir_io.ReplayMissing):  # no replay yet: say so, do not guess
+            fhir_io.build(conn, day_window(date(2026, 9, 15))[1])
+    archive.run(until_idle=True)
+    replay.rebuild()
+
+    def states(
+        conn: object, as_of: datetime | None
+    ) -> tuple[dict[str, tuple[str, object]], dict[str, str | None]]:
+        bundles, _ = fhir_io.build(conn, as_of)  # type: ignore[arg-type]
+        obs: dict[str, tuple[str, object]] = {}
+        sync: dict[str, str | None] = {}
+        for b in bundles.values():
+            for e in b["entry"]:
+                r = e["resource"]
+                if r["resourceType"] == "Observation":
+                    obs[r["id"]] = (r["status"], r.get("valueQuantity"))
+                else:
+                    ext = r.get("extension")
+                    sync[r["id"]] = ext[0]["valueDateTime"] if ext else None
+        return obs, sync
+
+    times = [day_window(date(2026, m, d))[1] for m, d in [(8, 15), (9, 1), (9, 15), (10, 10)]]
+    with db.connect() as conn:
+        before = states(conn, day_window(date(2026, 8, 1))[1])
+        assert {s for s, _ in before[0].values()} == {"registered"}  # nothing had arrived
+        assert set(before[1].values()) == {None}
+        live = states(conn, None)
+        late = states(conn, day_window(date(2027, 3, 1))[1])  # after the last arrival
+        seen = [states(conn, t) for t in times] + [late]
+    # Last syncs only move forward, and a confirmed day stays confirmed with the same count.
+    for earlier, later in itertools.pairwise(seen):
+        for dev, at in earlier[1].items():
+            after = later[1][dev]
+            assert at is None or (after is not None and after >= at)
+        for oid, (status, value) in earlier[0].items():
+            if status == "final":
+                assert later[0][oid] == ("final", value)
+    # Days really did arrive between the exports.
+    finals = [sum(s == "final" for s, _ in o.values()) for o, _ in seen]
+    assert finals == sorted(finals)
+    assert finals[0] < finals[-1]
+    # At the end of the run the as-of export agrees with the live one.
+    assert late[0] == live[0]
