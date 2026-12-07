@@ -151,16 +151,22 @@ def device(s: ExportSensor) -> dict[str, Any]:
         ],
     }
     if s.last_sync is not None:  # never a guess: no sync, no extension (invariant 4, ADR 0013)
-        dev["extension"] = [{"url": LAST_SYNC_URL, "valueDateTime": s.last_sync.isoformat()}]
+        local = s.last_sync.astimezone(ZoneInfo(TIMEZONE)).isoformat()  # the local day (ADR 0015)
+        dev["extension"] = [{"url": LAST_SYNC_URL, "valueDateTime": local}]
     return dev
 
 
-def patient_bundle(sensors: list[ExportSensor], days: list[ExportDay]) -> dict[str, Any]:
-    """A transaction of PUTs (devices first), so loading it again updates rather than adds."""
+def patient_bundle(
+    sensors: list[ExportSensor], days: list[ExportDay], as_of: datetime | None = None
+) -> dict[str, Any]:
+    """A transaction of PUTs (devices first), so loading it again updates rather than adds.
+    An as-of bundle says so in `timestamp`: the simulated time its states are as of."""
     resources = [device(s) for s in sensors] + [observation(d) for d in days]
+    stamp = {} if as_of is None else {"timestamp": as_of.isoformat()}
     return {
         "resourceType": "Bundle",
         "type": "transaction",
+        **stamp,
         "entry": [
             {
                 "resource": r,

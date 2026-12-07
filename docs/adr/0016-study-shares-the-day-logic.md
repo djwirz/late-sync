@@ -1,4 +1,4 @@
-# ADR-0014: The late-data study shares the worker's day logic, and may read the truth
+# ADR-0016: The late-data study shares the worker's day logic, and may read the truth
 
 - Status: accepted
 - Date: 2026-12-07

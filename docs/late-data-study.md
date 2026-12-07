@@ -11,7 +11,7 @@ Sensors reach a phone late. If you read adherence from whatever has arrived, how
 - **Naive:** every received puff counted on the day of its raw sensor time, and every day counted, so a day with no data counts as zero doses.
 - **Aware:** `confirmed` days only, using the pipeline's own day logic (`days.role_days`, which the adherence worker also calls). The days it leaves out are counted, not guessed.
 
-Both are compared with the simulator's truth. The study reads the truth the way the checker does, which is why `study.py` is on the truth-reader list ([ADR 0014](adr/0014-study-shares-the-day-logic.md)).
+Both are compared with the simulator's truth. The study reads the truth the way the checker does, which is why `study.py` is on the truth-reader list ([ADR 0016](adr/0016-study-shares-the-day-logic.md)).
 
 ![Naive and aware controller adherence by how late you look](late-data-study.svg)
 

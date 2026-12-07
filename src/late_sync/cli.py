@@ -1,7 +1,7 @@
 import argparse
 import shutil
 import sys
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 from late_sync import (
@@ -24,6 +24,7 @@ from late_sync import (
     truth,
     work,
 )
+from late_sync.completeness import day_window
 from late_sync.config import NOT_MEDICAL, PERIOD_END, PERIOD_START, archive_dir
 from late_sync.simulate import Settings
 
@@ -49,6 +50,13 @@ def main(argv: list[str] | None = None) -> int:
     figs.add_argument("--out", type=Path, default=Path("docs"))
     fh = sub.add_parser("fhir", help="export adherence as FHIR, load it into HAPI, check it")
     fh.add_argument("action", choices=["export", "load", "check"])
+    fh.add_argument(
+        "--as-of",
+        type=_as_of,
+        help="export: the state as of this simulated time (a date, or a time with an offset); "
+        "needs replay. Written to fhir/as-of-<day>/ unless --out is given",
+    )
+    fh.add_argument("--out", type=Path, help="export: write the bundles here")
     sub.add_parser("metrics", help="serve Prometheus metrics read from Postgres and Kafka")
     sto = sub.add_parser(
         "story", help="how one patient-day changed as syncs arrived (needs replay)"
@@ -136,7 +144,7 @@ def main(argv: list[str] | None = None) -> int:
     elif args.cmd == "demo":
         return demo.run(main, args.seed, args.fhir, args.dashboard)
     elif args.cmd == "fhir":
-        return _fhir(args.action)
+        return _fhir(args.action, args.as_of, args.out)
     elif args.cmd == "work":
         with db.connect() as conn:
             w = work.run(conn)
@@ -172,11 +180,33 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
-def _fhir(action: str) -> int:
+def _as_of(text: str) -> datetime:
+    """A date means the end of that local day; a time needs its offset."""
+    try:
+        if len(text) == 10:
+            return day_window(date.fromisoformat(text))[1]
+        t = datetime.fromisoformat(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a date or a time with an offset: {text}") from None
+    if t.tzinfo is None:
+        raise argparse.ArgumentTypeError("a time needs an offset, e.g. 2026-09-15T12:00:00-04:00")
+    return t
+
+
+def _fhir(action: str, as_of: datetime | None = None, out: Path | None = None) -> int:
     if action == "export":
-        with db.connect() as conn:
-            folder, counts = fhir_io.export(conn)
-        print(f"wrote one bundle per patient to {folder}; Observations by status: {dict(counts)}")
+        effective = fhir_io.effective_as_of(as_of) if as_of else None
+        try:
+            with db.connect() as conn:
+                folder, counts = fhir_io.export(conn, out, effective)
+        except fhir_io.ReplayMissing as e:
+            print(e, file=sys.stderr)
+            return 2
+        when = f" as of {effective.isoformat()} (day ends only)" if effective else ""
+        print(
+            f"wrote one bundle per patient to {folder}{when}; "
+            f"Observations by status: {dict(counts)}"
+        )
         print(NOT_MEDICAL)
         return 0
     fhir_io.wait_ready()
