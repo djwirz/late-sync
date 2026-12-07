@@ -107,10 +107,22 @@ def test_a_device_carries_the_last_sync_and_says_nothing_when_there_was_none() -
     synced = datetime(2026, 9, 3, 14, 5, tzinfo=UTC)
     s = fhir.ExportSensor("sen-abc", PATIENT, "rescue", "1", "x", 1, None, synced)
     assert fhir.device(s)["extension"] == [
-        {"url": fhir.LAST_SYNC_URL, "valueDateTime": "2026-09-03T14:05:00+00:00"}
+        {"url": fhir.LAST_SYNC_URL, "valueDateTime": "2026-09-03T10:05:00-04:00"}
     ]
     never = fhir.ExportSensor("sen-abc", PATIENT, "rescue", "1", "x", 1, None)
     assert "extension" not in fhir.device(never)  # never a guess
+
+
+def test_the_last_sync_keeps_the_local_day_across_the_utc_date_and_daylight_saving() -> None:
+    # 02:34 UTC on 5 November is the evening of the 4th in New York (EST, after the change)
+    late = datetime(2026, 11, 5, 2, 34, tzinfo=UTC)
+    s = fhir.ExportSensor("sen-abc", PATIENT, "rescue", "1", "x", 1, None, late)
+    value = fhir.device(s)["extension"][0]["valueDateTime"]
+    assert value == "2026-11-04T21:34:00-05:00"
+    assert value[:10] == "2026-11-04"  # what a reader that prints the first ten characters shows
+    summer = datetime(2026, 10, 31, 3, 0, tzinfo=UTC)  # still EDT the night before the change
+    s2 = fhir.ExportSensor("sen-abc", PATIENT, "rescue", "1", "x", 1, None, summer)
+    assert fhir.device(s2)["extension"][0]["valueDateTime"] == "2026-10-30T23:00:00-04:00"
 
 
 def test_a_bundle_is_puts_with_devices_first() -> None:
