@@ -63,7 +63,7 @@ services:
 
   grafana:
     profiles: ["observe"]
-    image: grafana/grafana:13.0.14
+    image: grafana/grafana:13.3.2
     ports:
       - "127.0.0.1:3000:3000"
     environment:
