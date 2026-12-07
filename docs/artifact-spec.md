@@ -1,6 +1,6 @@
 # Artifact spec: late-sync
 
-Draft for PR #1, 2026-11-29.
+v1 built, 2026-12-07 (first drafted 2026-11-29).
 
 ## One line
 Turns inhaler sensor data that arrives late, out of order or twice into controller and rescue adherence a clinician could trust, because it says what it doesn't know yet.

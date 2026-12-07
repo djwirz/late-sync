@@ -1,6 +1,6 @@
 # late-sync: spec
 
-Status: Draft for PR #1 · Date: 2026-11-29 · Owner: Dan
+Status: v1 built · Date: 2026-11-29, updated 2026-12-07 · Owner: Dan
 
 ## 1. Problem
 
@@ -170,13 +170,20 @@ Python 3.12, uv, ruff, mypy (strict), pytest and Hypothesis. `confluent-kafka`, 
 ## 11. Slice plan
 
 0. **In synthetic-cohort (done):** inhalers and schedules, released as v0.3.0 on 2026-12-03 (§5.1).
-1. **Walking skeleton:** Compose (Kafka, Postgres), the uv project, CI. The simulator sends clean puffs for the cohort; the ingester stores them.
-2. **Delivery faults:** sensor counters and syncs, duplicates, reordering, lateness, lost sensors; idempotent ingest; dead letters; truth file; checker for invariants 1, 2 and 6.
-3. **Completeness and adherence:** day statuses, dirty-day recompute, history, property tests; checker for 3 and 4.
-4. **Clocks and days:** drift, correction, daylight saving.
+1. **Walking skeleton (done):** Compose (Kafka, Postgres), the uv project, CI. The simulator sends clean puffs for the cohort; the ingester stores them.
+2. **Delivery faults (done):** sensor counters and syncs, duplicates, reordering, lateness, lost sensors; idempotent ingest; dead letters; truth file; checker for invariants 1, 2 and 6.
+3. **Completeness and adherence (done):** day statuses, dirty-day recompute, history, property tests; checker for 3 and 4.
+4. **Clocks and days (done):** drift, correction, daylight saving.
 5. **Archive and replay (done):** Parquet, rebuild and compare (invariant 5), a DuckDB report of when data arrived: delay from puff to arrival, and from day's end to `confirmed`.
 6. **FHIR output (done):** export, load into HAPI beside the cohort.
 7. **Observability and README (done):** metrics, dashboard, one-command demo (`./demo.sh`), the story of one patient-day changing as syncs arrive (`late-sync story`).
+
+After v1 (all done):
+- **As-of export:** `late-sync fhir export --as-of <day>`, the output as the pipeline knew it at the end of a simulated day (ADR 0014).
+- **Last sync on the Device:** each sensor's latest sync time as an extension, written in the local zone (ADRs 0013 and 0015).
+- **Patent awareness:** what is built and what is left out, claims not read (ADR 0012).
+- **Sourced parameters:** each simulator parameter marked invented or sourced ([simulator-parameters.md](simulator-parameters.md)).
+- **8. The late-data study:** naive against completeness-aware adherence over how often sensors sync and how late you look, in memory, with the day logic shared with the worker (ADR 0016, [late-data-study.md](late-data-study.md)). A method demonstration, not a finding.
 
 ## 12. Open questions
 
