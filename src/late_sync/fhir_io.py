@@ -8,7 +8,7 @@ import json
 import re
 import time
 from collections import Counter
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -16,8 +16,9 @@ import httpx
 import psycopg
 import synthetic_cohort
 
-from late_sync import fhir
-from late_sync.config import PERIOD_END, PERIOD_START, fhir_base, fhir_dir
+from late_sync import fhir, replay
+from late_sync.completeness import day_window, local_day
+from late_sync.config import PERIOD_END, PERIOD_START, REPLAY_SCHEMA, fhir_base, fhir_dir
 
 _URN = re.compile(r'"urn:uuid:([0-9a-fA-F-]+)"')
 SHARED_BUNDLES = ("resp-hospitalInformation.json", "resp-practitionerInformation.json")
@@ -27,34 +28,87 @@ def period_days() -> list[date]:
     return [PERIOD_START + timedelta(days=i) for i in range((PERIOD_END - PERIOD_START).days + 1)]
 
 
-def export_sensors(conn: psycopg.Connection) -> list[fhir.ExportSensor]:
+class ReplayMissing(Exception):
+    """An as-of export needs the replay's history, and there is none yet."""
+
+
+def effective_as_of(requested: datetime) -> datetime:
+    """The replay applies records a simulated arrival day at a time and stamps each day's changes
+    with that day's end. An as-of time therefore means the last day end at or before it
+    (ADR 0014)."""
+    day = local_day(requested)
+    if day_window(day)[1] > requested:
+        day -= timedelta(days=1)
+    return day_window(day)[1]
+
+
+def export_sensors(
+    conn: psycopg.Connection, as_of: datetime | None = None
+) -> list[fhir.ExportSensor]:
+    """With `as_of`, read the replay schema: the last sync is the latest phone time among syncs
+    that had arrived by then (not by phone time: a sync can arrive long after it happened)."""
     display = {(i["patient_id"], i["role"]): i["display"] for i in synthetic_cohort.inhalers()}
-    rows = conn.execute(
-        "SELECT s.sensor_id, s.patient_id, s.role, s.rxnorm, s.puffs_per_dose, s.doses_per_day,"
-        " (SELECT max(y.phone_time) FROM syncs y WHERE y.sensor_id = s.sensor_id)"
-        " FROM sensors s ORDER BY s.patient_id, s.role"
-    ).fetchall()
+    if as_of is None:
+        rows = conn.execute(
+            "SELECT s.sensor_id, s.patient_id, s.role, s.rxnorm, s.puffs_per_dose,"
+            " s.doses_per_day,"
+            " (SELECT max(y.phone_time) FROM syncs y WHERE y.sensor_id = s.sensor_id)"
+            " FROM sensors s ORDER BY s.patient_id, s.role"
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT s.sensor_id, s.patient_id, s.role, s.rxnorm, s.puffs_per_dose,"  # noqa: S608
+            " s.doses_per_day,"
+            f" (SELECT max(y.phone_time) FROM {REPLAY_SCHEMA}.syncs y"
+            "  WHERE y.sensor_id = s.sensor_id AND y.received_at <= %s)"
+            " FROM sensors s ORDER BY s.patient_id, s.role",
+            (as_of,),
+        ).fetchall()
     return [
         fhir.ExportSensor(r[0], r[1], r[2], r[3], display[(r[1], r[2])], r[4], r[5], r[6])
         for r in rows
     ]
 
 
-def export_days(conn: psycopg.Connection, sensors: list[fhir.ExportSensor]) -> list[fhir.ExportDay]:
-    """Every day of the period for every sensor: a day with no stored row is exported as unknown."""
-    stored = {
-        (r[0], r[1], r[2]): r
-        for r in conn.execute(
-            "SELECT patient_id, role, day, status, puffs, doses_taken, doses_scheduled, reason,"
-            " updated_at FROM adherence_days"
-        ).fetchall()
-    }
-    amended = {
-        (r[0], r[1], r[2])
-        for r in conn.execute(
-            "SELECT patient_id, role, day FROM adherence_history WHERE replaced_confirmed"
-        ).fetchall()
-    }
+def export_days(
+    conn: psycopg.Connection, sensors: list[fhir.ExportSensor], as_of: datetime | None = None
+) -> list[fhir.ExportDay]:
+    """Every day of the period for every sensor: a day with no stored row is exported as unknown.
+    With `as_of`, each day is its latest replay history row stamped at or before that time."""
+    if as_of is None:
+        stored = {
+            (r[0], r[1], r[2]): r
+            for r in conn.execute(
+                "SELECT patient_id, role, day, status, puffs, doses_taken, doses_scheduled,"
+                " reason, updated_at FROM adherence_days"
+            ).fetchall()
+        }
+        amended = {
+            (r[0], r[1], r[2])
+            for r in conn.execute(
+                "SELECT patient_id, role, day FROM adherence_history WHERE replaced_confirmed"
+            ).fetchall()
+        }
+    else:
+        stored = {
+            (r[0], r[1], r[2]): r
+            for r in conn.execute(
+                "SELECT DISTINCT ON (patient_id, role, day) patient_id, role, day, status,"  # noqa: S608
+                " puffs, doses_taken, doses_scheduled, reason, as_of"
+                f" FROM {REPLAY_SCHEMA}.adherence_history WHERE as_of IS NOT NULL AND as_of <= %s"
+                " ORDER BY patient_id, role, day, id DESC",
+                (as_of,),
+            ).fetchall()
+        }
+        amended = {
+            (r[0], r[1], r[2])
+            for r in conn.execute(
+                "SELECT patient_id, role, day"  # noqa: S608
+                f" FROM {REPLAY_SCHEMA}.adherence_history"
+                " WHERE replaced_confirmed AND as_of IS NOT NULL AND as_of <= %s",
+                (as_of,),
+            ).fetchall()
+        }
     out: list[fhir.ExportDay] = []
     for s in sensors:
         for day in period_days():
@@ -81,16 +135,22 @@ def export_days(conn: psycopg.Connection, sensors: list[fhir.ExportSensor]) -> l
     return out
 
 
-def build(conn: psycopg.Connection) -> tuple[dict[str, dict[str, Any]], Counter[str]]:
-    """A transaction bundle per patient, and the number of Observations by FHIR status."""
-    sensors = export_sensors(conn)
-    days = export_days(conn, sensors)
+def build(
+    conn: psycopg.Connection, as_of: datetime | None = None
+) -> tuple[dict[str, dict[str, Any]], Counter[str]]:
+    """A transaction bundle per patient, and the number of Observations by FHIR status.
+    `as_of` is an effective time from `effective_as_of`, and the replay must have run."""
+    if as_of is not None and not replay_has_history(conn):
+        raise ReplayMissing("an as-of export reads the replay's history: run `late-sync replay`")
+    sensors = export_sensors(conn, as_of)
+    days = export_days(conn, sensors, as_of)
     bundles: dict[str, dict[str, Any]] = {}
     counts: Counter[str] = Counter()
     for patient in sorted({s.patient_id for s in sensors}):
         bundle = fhir.patient_bundle(
             [s for s in sensors if s.patient_id == patient],
             [d for d in days if d.patient_id == patient],
+            as_of,
         )
         counts.update(
             e["resource"]["status"]
@@ -101,11 +161,27 @@ def build(conn: psycopg.Connection) -> tuple[dict[str, dict[str, Any]], Counter[
     return bundles, counts
 
 
-def export(conn: psycopg.Connection, out_dir: Path | None = None) -> tuple[Path, Counter[str]]:
-    """Write the bundles to `fhir/`, one file per patient."""
-    out = out_dir or fhir_dir()
+def replay_has_history(conn: psycopg.Connection) -> bool:
+    if not replay.exists(conn):
+        return False
+    row = conn.execute(
+        f"SELECT 1 FROM {REPLAY_SCHEMA}.adherence_history WHERE as_of IS NOT NULL LIMIT 1"  # noqa: S608
+    ).fetchone()
+    return row is not None
+
+
+def export(
+    conn: psycopg.Connection, out_dir: Path | None = None, as_of: datetime | None = None
+) -> tuple[Path, Counter[str]]:
+    """Write the bundles to `fhir/`, one file per patient. With `as_of` (an effective time),
+    the state at that time, by default in `fhir/as-of-<day>/` so the current export is kept."""
+    out = out_dir or (
+        fhir_dir()
+        if as_of is None
+        else fhir_dir() / f"as-of-{local_day(as_of - timedelta(seconds=1)).isoformat()}"
+    )
     out.mkdir(parents=True, exist_ok=True)
-    bundles, counts = build(conn)
+    bundles, counts = build(conn, as_of)
     for patient, bundle in bundles.items():
         (out / f"adherence-{patient}.json").write_text(json.dumps(bundle))
     return out, counts

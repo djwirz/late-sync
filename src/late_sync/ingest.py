@@ -9,6 +9,7 @@ at least once: a redelivered bad record is sent to `sensor.rejected` again, whil
 import json
 from collections import Counter
 from dataclasses import dataclass, field
+from datetime import datetime
 
 import psycopg
 from confluent_kafka import KafkaError, Message, Producer
@@ -48,11 +49,13 @@ def _store_actuation(cur: psycopg.Cursor, rec: Actuation) -> tuple[bool, str | N
     return False, None  # the same puff again
 
 
-def _store_sync(cur: psycopg.Cursor, rec: Sync) -> tuple[bool, str | None]:
+def _store_sync(
+    cur: psycopg.Cursor, rec: Sync, received_at: datetime | None = None
+) -> tuple[bool, str | None]:
     cur.execute(
         "INSERT INTO syncs (sensor_id, sync_id, last_seq, sensor_time_at_sync, phone_time,"
-        " schema_version) VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT (sensor_id, sync_id)"
-        " DO NOTHING",
+        " schema_version, received_at) VALUES (%s, %s, %s, %s, %s, %s, coalesce(%s, now()))"
+        " ON CONFLICT (sensor_id, sync_id) DO NOTHING",
         (
             rec.sensor_id,
             rec.sync_id,
@@ -60,6 +63,7 @@ def _store_sync(cur: psycopg.Cursor, rec: Sync) -> tuple[bool, str | None]:
             rec.sensor_time_at_sync,
             rec.phone_time,
             rec.schema_version,
+            received_at,
         ),
     )
     if cur.rowcount == 1:
@@ -84,7 +88,10 @@ def _mark_dirty(cur: psycopg.Cursor, who: tuple[str, str], rec: Actuation | Sync
 
 
 def _handle(
-    cur: psycopg.Cursor, known: dict[str, tuple[str, str]], raw: bytes
+    cur: psycopg.Cursor,
+    known: dict[str, tuple[str, str]],
+    raw: bytes,
+    received_at: datetime | None = None,
 ) -> tuple[str, bool, str | None]:
     """Returns (kind, stored as new, reject reason). A new record marks its day dirty."""
     try:
@@ -96,7 +103,7 @@ def _handle(
     if isinstance(rec, Actuation):
         new, reason = _store_actuation(cur, rec)
     else:
-        new, reason = _store_sync(cur, rec)
+        new, reason = _store_sync(cur, rec, received_at)
     if new:
         _mark_dirty(cur, known[rec.sensor_id], rec)
     return rec.type, new, reason
@@ -108,10 +115,13 @@ def store_record(
     raw: bytes,
     partition: int,
     offset: int,
+    received_at: datetime | None = None,
 ) -> tuple[str, bool, str | None]:
     """Store one record and note a rejection, as the ingester does. Replay uses it too, so the
-    rebuilt tables come from the same code (ADR 0010). Returns (kind, new, reject reason)."""
-    kind, new, reason = _handle(cur, known, raw)
+    rebuilt tables come from the same code (ADR 0010). `received_at` is the simulated arrival a
+    replay passes for a sync (the live ingester leaves it to the clock). Returns (kind, new,
+    reject reason)."""
+    kind, new, reason = _handle(cur, known, raw, received_at)
     if reason is not None:
         cur.execute(
             "INSERT INTO rejections (source_partition, source_offset, reason)"

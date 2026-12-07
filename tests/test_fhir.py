@@ -190,3 +190,25 @@ def test_the_period_has_91_days() -> None:
 @pytest.mark.parametrize("status", ["confirmed", "provisional"])
 def test_status_table_matches_the_spec(status: str) -> None:
     assert fhir.STATUS[status] == {"confirmed": "final", "provisional": "preliminary"}[status]
+
+
+def test_an_as_of_time_means_the_last_day_end_at_or_before_it() -> None:
+    from datetime import timedelta
+    from zoneinfo import ZoneInfo
+
+    from late_sync.completeness import day_window
+
+    end = day_window(date(2026, 9, 15))[1]
+    assert fhir_io.effective_as_of(end) == end  # exactly a day end
+    assert fhir_io.effective_as_of(end + timedelta(hours=11)) == end  # mid-day, floored
+    assert fhir_io.effective_as_of(end - timedelta(seconds=1)) == day_window(date(2026, 9, 14))[1]
+    # The 25-hour day, 2026-11-01, ends at local midnight of the 2nd.
+    nov = datetime(2026, 11, 1, 23, 0, tzinfo=ZoneInfo("America/New_York"))
+    assert fhir_io.effective_as_of(nov) == day_window(date(2026, 10, 31))[1]
+
+
+def test_an_as_of_bundle_says_when_it_is_as_of_and_a_normal_one_does_not() -> None:
+    at = datetime(2026, 9, 2, 5, 0, tzinfo=UTC)
+    assert fhir.patient_bundle([], [])["resourceType"] == "Bundle"
+    assert "timestamp" not in fhir.patient_bundle([], [])
+    assert fhir.patient_bundle([], [], at)["timestamp"] == at.isoformat()

@@ -91,7 +91,7 @@ def rebuild(shuffle_seed: int | None = None, stepped: bool = True) -> tuple[int,
         for step in steps:
             with conn.cursor() as cur:
                 for r in step.records:
-                    ingest.store_record(cur, known, r.value, r.partition, r.offset)
+                    ingest.store_record(cur, known, r.value, r.partition, r.offset, r.received_at)
             conn.commit()
             work.run(conn, step.as_of)
     return len(records), len(steps)
