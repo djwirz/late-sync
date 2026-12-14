@@ -30,3 +30,6 @@ v1 is built (slices 0 to 7), and the post-v1 additions are done too: as-of FHIR 
 4. **Silence isn't zero:** a day with no proof of completeness is never reported as zero.
 5. **Rebuildable:** replaying the records gives the same adherence tables.
 6. **The pipeline never reads the truth file.** Only the checker does.
+
+## Local differences
+- This project is local only (ADR 0009): there is no deployed app to develop against, so run it locally.
