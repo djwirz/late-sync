@@ -2,6 +2,8 @@
 
 A Kafka pipeline for synthetic inhaler sensor data. A sensor on an inhaler records each puff and sends it only when a phone is nearby, so data arrives hours or weeks late, out of order, or twice. late-sync turns that into controller and rescue adherence data that says how sure it is: **a blank day is not a zero.** A day counts as zero only once a later sync proves the sensor was quiet.
 
+**Status:** v1.0.0 is released (2026-12-07), and small additions have followed: the as-of FHIR export and each sensor's last sync on its `Device` (both asked for by [Respiratory view](https://github.com/djwirz/respiratory-view), which reads a pinned snapshot of the export) and the late-data study below. Local only: there is no hosted demo ([ADR 0009](docs/adr/0009-local-only-no-hosted-demo.md)).
+
 Synthetic data only. Sensor and sync behaviour is invented or drawn from public sources. **Not a medical device and gives no clinical advice.**
 
 ## Run it

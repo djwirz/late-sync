@@ -37,7 +37,7 @@ Across seeded runs with every fault turned on, the checker finds no lost, double
 - **CI/CD:** ruff, mypy, pytest, gitleaks and the checked end-to-end run on every PR. No deploy.
 
 ## Depth target
-Current rung: nothing yet. Target rung: 3 (engineered). The usual "deployed" part of that target is deliberately replaced by a one-command local run (ADR 0009).
+Current rung: 3 (engineered), with v1.0.0 released on 2026-12-07. The usual "deployed" part of the rung is deliberately replaced by a one-command local run (ADR 0009).
 
 ## Build stack (in order)
 1. `inhalers.json` in synthetic-cohort (released as v0.3.0 on 2026-12-03).
