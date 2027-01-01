@@ -53,7 +53,7 @@ services:
   # login is the image default and protects nothing but synthetic numbers.
   prometheus:
     profiles: ["observe"]
-    image: prom/prometheus:v3.16.0
+    image: prom/prometheus:v3.17.0
     ports:
       - "127.0.0.1:9090:9090"
     volumes:
@@ -63,7 +63,7 @@ services:
 
   grafana:
     profiles: ["observe"]
-    image: grafana/grafana:13.3.2
+    image: grafana/grafana:13.4.1
     ports:
       - "127.0.0.1:3000:3000"
     environment:
